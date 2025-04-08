@@ -1,6 +1,6 @@
 #!/bin/bash
 
-DEFAULT_START_PORT=23049                         # 默认起始端口
+DEFAULT_START_PORT=21049                         # 默认起始端口
 DEFAULT_WS_PATH="/ws"                            # 默认ws路径
 DEFAULT_UUID=$(cat /proc/sys/kernel/random/uuid) # 默认随机UUID
 IP_ADDRESSES=($(hostname -I))                    # 获取本机所有IP地址
