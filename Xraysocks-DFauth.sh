@@ -1,0 +1,978 @@
+#!/bin/bash
+
+DEFAULT_START_PORT=23049                         # 默认起始端口
+DEFAULT_WS_PATH="/ws"                            # 默认ws路径
+DEFAULT_HTTP_PATH="/http"                        # 默认http路径
+DEFAULT_UUID=$(cat /proc/sys/kernel/random/uuid) # 默认随机UUID
+IP_ADDRESSES=($(hostname -I))                    # 获取本机所有IP地址
+CONFIG_BASE_DIR="./xrayL"                        # 配置文件基础目录
+
+# 全局变量存储认证信息
+PROXY_USER=""
+PROXY_PASS=""
+UUID=""
+WS_PATH=""
+HTTP_PATH=""
+ALLOWED_TRANSPORTS=""
+START_PORT=""
+
+detect_group() {
+    if grep -q '^nobody:' /etc/group; then
+        echo "nobody"
+    elif grep -q '^nogroup:' /etc/group; then
+        echo "nogroup"
+    else
+        echo "root"
+        echo "警告：未找到标准无主组，使用 root 组可能存在安全风险" >&2
+    fi
+}
+
+install_xray() {
+    echo "安装最新版 Xray..."
+    
+    # 清理旧目录
+    sudo rm -rf /var/log/xrayL
+    
+    # 创建日志目录
+    if ! mkdir -p /var/log/xrayL; then
+        echo "错误：无法创建日志目录" >&2
+        exit 1
+    fi
+    
+    TARGET_GROUP=$(detect_group)
+    
+    if ! chown -R nobody:$TARGET_GROUP /var/log/xrayL; then
+        echo "错误：权限设置失败，请手动检查系统组配置" >&2
+        exit 1
+    fi
+    chmod 750 /var/log/xrayL
+    
+    # 安装依赖
+    if command -v apt-get >/dev/null 2>&1; then
+        apt-get update
+        apt-get install unzip jq wget curl qrencode -y
+    elif command -v yum >/dev/null 2>&1; then
+        yum install unzip jq wget curl qrencode -y
+    else
+        echo "错误：不支持的包管理器" >&2
+        exit 1
+    fi
+    
+    # 使用官方脚本安装最新版Xray
+    echo "使用官方脚本安装最新版Xray..."
+    bash -c "$(curl -L https://github.com/XTLS/Xray-install/raw/main/install-release.sh)" @ install
+    
+    # 检查安装是否成功
+    if [ ! -f "/usr/local/bin/xray" ]; then
+        echo "错误：Xray安装失败，尝试备用安装方法..." >&2
+        # 备用安装方法
+        LATEST_VERSION=$(curl -s https://api.github.com/repos/XTLS/Xray-core/releases/latest | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
+        if [ -z "$LATEST_VERSION" ]; then
+            LATEST_VERSION="v1.8.11"
+        fi
+        
+        DOWNLOAD_URL="https://github.com/XTLS/Xray-core/releases/download/${LATEST_VERSION}/Xray-linux-64.zip"
+        echo "下载Xray: $DOWNLOAD_URL"
+        wget -q "$DOWNLOAD_URL" -O Xray-linux-64.zip
+        
+        if [ $? -ne 0 ]; then
+            echo "错误：Xray下载失败" >&2
+            exit 1
+        fi
+        
+        unzip -q Xray-linux-64.zip
+        mv xray /usr/local/bin/xrayL
+        chmod +x /usr/local/bin/xrayL
+        # 创建符号链接
+        ln -sf /usr/local/bin/xrayL /usr/local/bin/xray
+    else
+        # 创建符号链接以兼容脚本
+        ln -sf /usr/local/bin/xray /usr/local/bin/xrayL
+    fi
+    
+    # 创建systemd服务
+    cat <<EOF >/etc/systemd/system/xrayL.service
+[Unit]
+Description=XrayL Service
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/xrayL -c /etc/xrayL/config.toml
+Restart=on-failure
+User=nobody
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    
+    systemctl daemon-reload
+    systemctl enable xrayL.service
+    echo "Xray 安装完成."
+}
+
+install_bbr() {
+    echo "安装 BBR 暴力加速..."
+    
+    # 检查是否已安装
+    if lsmod | grep -q bbr; then
+        echo "BBR 已经安装并启用"
+        return 0
+    fi
+    
+    # 安装BBR
+    wget --no-check-certificate -O bbr.sh https://github.com/teddysun/across/raw/master/bbr.sh
+    chmod +x bbr.sh
+    ./bbr.sh
+    
+    echo -e "\033[33mBBR 安装完成，需要重启系统生效。\033[0m"
+    read -p "是否立即重启系统? (y/N): " REBOOT_NOW
+    if [[ $REBOOT_NOW =~ ^[Yy]$ ]]; then
+        echo "系统即将重启..."
+        reboot
+    else
+        echo "请稍后手动重启系统以使BBR生效"
+    fi
+}
+
+enable_bbr_manual() {
+    echo "手动开启 BBR 加速..."
+    
+    # 检查当前拥塞控制算法
+    CURRENT_CC=$(sysctl net.ipv4.tcp_congestion_control | awk '{print $3}')
+    if [ "$CURRENT_CC" = "bbr" ]; then
+        echo "BBR 已经启用"
+        return 0
+    fi
+    
+    # 启用BBR
+    echo "net.core.default_qdisc=fq" >> /etc/sysctl.conf
+    echo "net.ipv4.tcp_congestion_control=bbr" >> /etc/sysctl.conf
+    
+    # 应用设置
+    sysctl -p
+    
+    echo -e "\033[32mBBR 已启用，建议重启系统以确保设置完全生效\033[0m"
+    
+    # 验证
+    echo "当前拥塞控制算法:"
+    sysctl net.ipv4.tcp_congestion_control
+    
+    echo "BBR 模块状态:"
+    lsmod | grep bbr
+}
+
+generate_config_files() {
+    local config_type=$1
+    local share_dir=$2
+    local share_file=$3
+    
+    # 创建各种格式的配置目录
+    mkdir -p "$share_dir/json"
+    mkdir -p "$share_dir/clients"
+    mkdir -p "$share_dir/qrcodes"
+    mkdir -p "$share_dir/import"
+    
+    # 生成时间戳
+    local timestamp=$(date +%Y%m%d_%H%M%S)
+    
+    case $config_type in
+        "socks")
+            generate_socks_configs "$share_dir" "$timestamp"
+            ;;
+        "vmess")
+            generate_vmess_configs "$share_dir" "$timestamp"
+            ;;
+        "http")
+            generate_http_configs "$share_dir" "$timestamp"
+            ;;
+    esac
+    
+    echo -e "\033[32m=== 配置文件已生成 ===\033[0m"
+    echo "文本格式: $share_file"
+    echo "JSON格式: $share_dir/json/"
+    echo "客户端配置: $share_dir/clients/"
+    echo "二维码: $share_dir/qrcodes/"
+    echo "导入文件: $share_dir/import/"
+}
+
+generate_socks_configs() {
+    local share_dir=$1
+    local timestamp=$2
+    
+    # JSON格式配置文件
+    local json_file="$share_dir/json/socks_config_$timestamp.json"
+    
+    # 开始写入JSON文件
+    cat > "$json_file" <<EOF
+{
+    "protocol": "socks5",
+    "timestamp": "$(date -Iseconds)",
+    "authentication": {
+        "enabled": true,
+        "username": "$PROXY_USER",
+        "password": "$PROXY_PASS"
+    },
+    "servers": [
+EOF
+    
+    # 写入服务器列表
+    for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
+        local current_port=$((START_PORT + i))
+        local current_ip=${IP_ADDRESSES[i]}
+        
+        # 判断是否需要添加逗号
+        if [ $i -gt 0 ]; then
+            echo "," >> "$json_file"
+        fi
+        
+        cat >> "$json_file" <<EOF
+        {
+            "server": "$current_ip",
+            "port": $current_port,
+            "username": "$PROXY_USER",
+            "password": "$PROXY_PASS",
+            "udp": true
+        }
+EOF
+    done
+    
+    # 结束JSON文件
+    cat >> "$json_file" <<EOF
+    ]
+}
+EOF
+
+    # 生成客户端配置文件 - Proxifier
+    local proxifier_file="$share_dir/clients/socks_proxifier_$timestamp.ppx"
+    cat > "$proxifier_file" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<ProxifierProfile version="101" platform="Windows">
+    <Options>
+        <Resolve>1</Resolve>
+        <Mode>5</Mode>
+        <Logging>0</Logging>
+    </Options>
+    <ProxyList>
+EOF
+
+    for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
+        local current_port=$((START_PORT + i))
+        local current_ip=${IP_ADDRESSES[i]}
+        cat >> "$proxifier_file" <<EOF
+        <Proxy id="$((i + 1))" type="SOCKS5">
+            <Address>$current_ip</Address>
+            <Port>$current_port</Port>
+            <Options>48</Options>
+            <Authentication>
+                <Username>$PROXY_USER</Username>
+                <Password>$PROXY_PASS</Password>
+            </Authentication>
+        </Proxy>
+EOF
+    done
+
+    cat >> "$proxifier_file" <<EOF
+    </ProxyList>
+    <RuleList>
+        <Rule enabled="true">
+            <Name>Localhost</Name>
+            <Targets>localhost;127.0.0.1</Targets>
+            <Action>Direct</Action>
+        </Rule>
+        <Rule enabled="true">
+            <Name>Default</Name>
+            <Action>Proxy</Action>
+        </Rule>
+    </RuleList>
+</ProxifierProfile>
+EOF
+
+    # 生成导入文件 - 用于脚本批量导入
+    local import_file="$share_dir/import/socks_import_$timestamp.txt"
+    for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
+        local current_port=$((START_PORT + i))
+        local current_ip=${IP_ADDRESSES[i]}
+        echo "socks5://$PROXY_USER:$PROXY_PASS@$current_ip:$current_port" >> "$import_file"
+    done
+
+    # 生成二维码
+    for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
+        local current_port=$((START_PORT + i))
+        local current_ip=${IP_ADDRESSES[i]}
+        local qr_content="socks5://$PROXY_USER:$PROXY_PASS@$current_ip:$current_port"
+        local qr_file="$share_dir/qrcodes/socks_$((i + 1))_$timestamp.png"
+        
+        if command -v qrencode >/dev/null 2>&1; then
+            qrencode -s 6 -l H -o "$qr_file" "$qr_content"
+            echo "二维码已生成: $qr_file"
+        else
+            echo "提示: 安装 qrencode 可以生成二维码: apt-get install qrencode 或 yum install qrencode"
+            break
+        fi
+    done
+}
+
+generate_vmess_configs() {
+    local share_dir=$1
+    local timestamp=$2
+    
+    # JSON格式配置文件
+    local json_file="$share_dir/json/vmess_config_$timestamp.json"
+    
+    # 开始写入JSON文件
+    cat > "$json_file" <<EOF
+{
+    "protocol": "vmess",
+    "timestamp": "$(date -Iseconds)",
+    "uuid": "$UUID",
+    "websocket_path": "$WS_PATH",
+    "servers": [
+EOF
+    
+    # 写入服务器列表
+    for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
+        local current_port=$((START_PORT + i))
+        local current_ip=${IP_ADDRESSES[i]}
+        
+        # 判断是否需要添加逗号
+        if [ $i -gt 0 ]; then
+            echo "," >> "$json_file"
+        fi
+        
+        # 生成VMess配置
+        local vmess_json=$(cat <<VMESS
+{
+  "v": "2",
+  "ps": "XrayL-${current_ip}-${current_port}",
+  "add": "$current_ip",
+  "port": "$current_port",
+  "id": "$UUID",
+  "aid": "0",
+  "scy": "auto",
+  "net": "ws",
+  "type": "none",
+  "host": "",
+  "path": "$WS_PATH",
+  "tls": ""
+}
+VMESS
+        )
+        local vmess_base64=$(echo "$vmess_json" | base64 -w 0)
+        
+        cat >> "$json_file" <<EOF
+        {
+            "server": "$current_ip",
+            "port": $current_port,
+            "uuid": "$UUID",
+            "path": "$WS_PATH",
+            "vmess_link": "vmess://$vmess_base64"
+        }
+EOF
+    done
+    
+    # 结束JSON文件
+    cat >> "$json_file" <<EOF
+    ]
+}
+EOF
+
+    # 生成v2rayN配置文件
+    local v2rayn_file="$share_dir/clients/v2rayn_config_$timestamp.json"
+    cat > "$v2rayn_file" <<EOF
+{
+    "version": "1.0",
+    "remarks": "XrayL VMess 配置",
+    "servers": [
+EOF
+
+    for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
+        local current_port=$((START_PORT + i))
+        local current_ip=${IP_ADDRESSES[i]}
+        
+        # 判断是否需要添加逗号
+        if [ $i -gt 0 ]; then
+            echo "," >> "$v2rayn_file"
+        fi
+        
+        cat >> "$v2rayn_file" <<EOF
+        {
+            "address": "$current_ip",
+            "port": $current_port,
+            "id": "$UUID",
+            "alterId": 0,
+            "security": "auto",
+            "network": "ws",
+            "path": "$WS_PATH",
+            "remarks": "服务器 $((i + 1)) - $current_ip"
+        }
+EOF
+    done
+
+    cat >> "$v2rayn_file" <<EOF
+    ]
+}
+EOF
+
+    # 生成导入文件
+    local import_file="$share_dir/import/vmess_import_$timestamp.txt"
+    for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
+        local current_port=$((START_PORT + i))
+        local current_ip=${IP_ADDRESSES[i]}
+        
+        local vmess_json=$(cat <<VMESS
+{
+  "v": "2",
+  "ps": "XrayL-${current_ip}-${current_port}",
+  "add": "$current_ip",
+  "port": "$current_port",
+  "id": "$UUID",
+  "aid": "0",
+  "scy": "auto",
+  "net": "ws",
+  "type": "none",
+  "host": "",
+  "path": "$WS_PATH",
+  "tls": ""
+}
+VMESS
+        )
+        local vmess_base64=$(echo "$vmess_json" | base64 -w 0)
+        echo "vmess://$vmess_base64" >> "$import_file"
+    done
+
+    # 生成二维码
+    for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
+        local current_port=$((START_PORT + i))
+        local current_ip=${IP_ADDRESSES[i]}
+        
+        local vmess_json=$(cat <<VMESS
+{
+  "v": "2",
+  "ps": "XrayL-${current_ip}-${current_port}",
+  "add": "$current_ip",
+  "port": "$current_port",
+  "id": "$UUID",
+  "aid": "0",
+  "scy": "auto",
+  "net": "ws",
+  "type": "none",
+  "host": "",
+  "path": "$WS_PATH",
+  "tls": ""
+}
+VMESS
+        )
+        local vmess_base64=$(echo "$vmess_json" | base64 -w 0)
+        local qr_file="$share_dir/qrcodes/vmess_$((i + 1))_$timestamp.png"
+        
+        if command -v qrencode >/dev/null 2>&1; then
+            qrencode -s 6 -l H -o "$qr_file" "vmess://$vmess_base64"
+            echo "二维码已生成: $qr_file"
+        else
+            echo "提示: 安装 qrencode 可以生成二维码: apt-get install qrencode 或 yum install qrencode"
+            break
+        fi
+    done
+}
+
+generate_http_configs() {
+    local share_dir=$1
+    local timestamp=$2
+    
+    # JSON格式配置文件
+    local json_file="$share_dir/json/http_config_$timestamp.json"
+    
+    # 开始写入JSON文件
+    cat > "$json_file" <<EOF
+{
+    "protocol": "http",
+    "timestamp": "$(date -Iseconds)",
+    "http_path": "$HTTP_PATH",
+    "authentication": {
+        "enabled": true,
+        "username": "$PROXY_USER",
+        "password": "$PROXY_PASS"
+    },
+    "servers": [
+EOF
+    
+    # 写入服务器列表
+    for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
+        local current_port=$((START_PORT + i))
+        local current_ip=${IP_ADDRESSES[i]}
+        
+        # 判断是否需要添加逗号
+        if [ $i -gt 0 ]; then
+            echo "," >> "$json_file"
+        fi
+        
+        cat >> "$json_file" <<EOF
+        {
+            "server": "$current_ip",
+            "port": $current_port,
+            "username": "$PROXY_USER",
+            "password": "$PROXY_PASS",
+            "path": "$HTTP_PATH"
+        }
+EOF
+    done
+    
+    # 结束JSON文件
+    cat >> "$json_file" <<EOF
+    ]
+}
+EOF
+
+    # 生成导入文件
+    local import_file="$share_dir/import/http_import_$timestamp.txt"
+    for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
+        local current_port=$((START_PORT + i))
+        local current_ip=${IP_ADDRESSES[i]}
+        echo "http://$PROXY_USER:$PROXY_PASS@$current_ip:$current_port" >> "$import_file"
+    done
+
+    # 生成二维码
+    for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
+        local current_port=$((START_PORT + i))
+        local current_ip=${IP_ADDRESSES[i]}
+        local qr_content="http://$PROXY_USER:$PROXY_PASS@$current_ip:$current_port"
+        local qr_file="$share_dir/qrcodes/http_$((i + 1))_$timestamp.png"
+        
+        if command -v qrencode >/dev/null 2>&1; then
+            qrencode -s 6 -l H -o "$qr_file" "$qr_content"
+            echo "二维码已生成: $qr_file"
+        else
+            echo "提示: 安装 qrencode 可以生成二维码: apt-get install qrencode 或 yum install qrencode"
+            break
+        fi
+    done
+}
+
+config_xray() {
+    config_type=$1
+    mkdir -p /etc/xrayL
+    
+    # 日志配置（JSON格式）
+    config_content="[log]\n"
+    config_content+="loglevel = \"info\"\n"
+    config_content+="access = \"/var/log/xrayL/access.log\"\n"
+    config_content+="format = \"json\"\n\n"
+
+    if [ "$config_type" != "socks" ] && [ "$config_type" != "vmess" ] && [ "$config_type" != "http" ]; then
+        echo "类型错误！支持的类型: socks, vmess, http"
+        exit 1
+    fi
+
+    read -p "起始端口 (默认 $DEFAULT_START_PORT): " START_PORT
+    START_PORT=${START_PORT:-$DEFAULT_START_PORT}
+
+    # 认证开关
+    if [ "$config_type" == "socks" ] || [ "$config_type" == "http" ]; then
+        read -p "启用认证? (y/N): " ENABLE_AUTH
+        ENABLE_AUTH=${ENABLE_AUTH:-n}
+        
+        if [[ $ENABLE_AUTH =~ ^[Yy]$ ]]; then
+            read -p "用户名 (默认: socksadmin): " PROXY_USER
+            PROXY_USER=${PROXY_USER:-socksadmin}
+            
+            # 预先生成默认密码，确保所有地方使用相同的密码
+            DEFAULT_PASS=$(openssl rand -base64 8 | tr -d '=')
+            read -p "密码 (默认: $DEFAULT_PASS): " input_pass
+            PROXY_PASS=${input_pass:-$DEFAULT_PASS}
+            
+            echo -e "\033[33m已设置认证信息 - 用户名: $PROXY_USER 密码: $PROXY_PASS\033[0m"
+        else
+            PROXY_USER=""
+            PROXY_PASS=""
+        fi
+    fi
+
+    if [ "$config_type" == "vmess" ]; then
+        read -p "UUID (默认随机): " UUID
+        UUID=${UUID:-$DEFAULT_UUID}
+        read -p "WebSocket 路径 (默认 $DEFAULT_WS_PATH): " WS_PATH
+        WS_PATH=${WS_PATH:-$DEFAULT_WS_PATH}
+        WS_PATH="/${WS_PATH#/}"  # 标准化路径
+        echo -e "\033[33m已设置VMess配置 - UUID: $UUID WebSocket路径: $WS_PATH\033[0m"
+    fi
+
+    if [ "$config_type" == "http" ]; then
+        read -p "HTTP 路径 (默认 $DEFAULT_HTTP_PATH): " HTTP_PATH
+        HTTP_PATH=${HTTP_PATH:-$DEFAULT_HTTP_PATH}
+        read -p "允许传输类型 (默认 http,https): " ALLOWED_TRANSPORTS
+        ALLOWED_TRANSPORTS=${ALLOWED_TRANSPORTS:-http,https}
+        echo -e "\033[33m已设置HTTP配置 - 路径: $HTTP_PATH 允许传输: $ALLOWED_TRANSPORTS\033[0m"
+    fi
+
+    # 创建配置目录
+    mkdir -p "$CONFIG_BASE_DIR"
+    local timestamp=$(date +%Y%m%d_%H%M%S)
+    SHARE_DIR="$CONFIG_BASE_DIR/${config_type}_config_$timestamp"
+    mkdir -p "$SHARE_DIR"
+    SHARE_FILE="$SHARE_DIR/${config_type}_config.txt"
+    
+    # 写入配置头信息
+    echo "=== Xray ${config_type^^} 配置信息 ===" > $SHARE_FILE
+    echo "生成时间: $(date)" >> $SHARE_FILE
+    echo "协议类型: $config_type" >> $SHARE_FILE
+    echo "起始端口: $START_PORT" >> $SHARE_FILE
+    echo "结束端口: $(($START_PORT + ${#IP_ADDRESSES[@]} - 1))" >> $SHARE_FILE
+    echo "服务器IP列表: ${IP_ADDRESSES[*]}" >> $SHARE_FILE
+    echo "" >> $SHARE_FILE
+
+    for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
+        CURRENT_PORT=$((START_PORT + i))
+        CURRENT_IP=${IP_ADDRESSES[i]}
+        
+        config_content+="[[inbounds]]\n"
+        config_content+="port = $CURRENT_PORT\n"
+        config_content+="protocol = \"$config_type\"\n"
+        config_content+="tag = \"tag_$((i + 1))\"\n"
+        config_content+="[inbounds.settings]\n"
+        
+        case $config_type in
+            "socks")
+                if [[ $ENABLE_AUTH =~ ^[Yy]$ ]]; then
+                    config_content+="auth = \"password\"\n"
+                    config_content+="udp = true\n"
+                    config_content+="ip = \"${CURRENT_IP}\"\n"
+                    config_content+="[[inbounds.settings.accounts]]\n"
+                    config_content+="user = \"$PROXY_USER\"\n"
+                    config_content+="pass = \"$PROXY_PASS\"\n"
+                else
+                    config_content+="auth = \"noauth\"\n"
+                    config_content+="udp = true\n"
+                    config_content+="ip = \"${CURRENT_IP}\"\n"
+                fi
+                ;;
+            "vmess")
+                config_content+="[[inbounds.settings.clients]]\n"
+                config_content+="id = \"$UUID\"\n"
+                config_content+="[inbounds.streamSettings]\n"
+                config_content+="network = \"ws\"\n"
+                config_content+="[inbounds.streamSettings.wsSettings]\n"
+                config_content+="path = \"$WS_PATH\"\n\n"
+                ;;
+            "http")
+                if [[ $ENABLE_AUTH =~ ^[Yy]$ ]]; then
+                    config_content+="[[inbounds.settings.accounts]]\n"
+                    config_content+="username = \"$PROXY_USER\"\n"
+                    config_content+="password = \"$PROXY_PASS\"\n"
+                fi
+                config_content+="allowTransparent = false\n"
+                config_content+="userLevel = 0\n"
+                ;;
+        esac
+
+        config_content+="[[outbounds]]\n"
+        config_content+="sendThrough = \"${CURRENT_IP}\"\n"
+        config_content+="protocol = \"freedom\"\n"
+        config_content+="tag = \"tag_$((i + 1))\"\n\n"
+
+        config_content+="[[routing.rules]]\n"
+        config_content+="type = \"field\"\n"
+        config_content+="inboundTag = \"tag_$((i + 1))\"\n"
+        config_content+="outboundTag = \"tag_$((i + 1))\"\n\n"
+
+        # 生成分享链接信息
+        echo "=== 配置 $((i + 1)) ===" >> $SHARE_FILE
+        echo "服务器: $CURRENT_IP" >> $SHARE_FILE
+        echo "端口: $CURRENT_PORT" >> $SHARE_FILE
+        
+        case $config_type in
+            "socks")
+                if [[ $ENABLE_AUTH =~ ^[Yy]$ ]]; then
+                    echo "协议: SOCKS5 (带认证)" >> $SHARE_FILE
+                    echo "用户名: $PROXY_USER" >> $SHARE_FILE
+                    echo "密码: $PROXY_PASS" >> $SHARE_FILE
+                    echo "分享链接: socks5://$PROXY_USER:$PROXY_PASS@$CURRENT_IP:$CURRENT_PORT" >> $SHARE_FILE
+                else
+                    echo "协议: SOCKS5 (无认证)" >> $SHARE_FILE
+                    echo "分享链接: socks5://$CURRENT_IP:$CURRENT_PORT" >> $SHARE_FILE
+                fi
+                echo "支持UDP: 是" >> $SHARE_FILE
+                ;;
+            "vmess")
+                echo "协议: VMess + WebSocket" >> $SHARE_FILE
+                echo "UUID: $UUID" >> $SHARE_FILE
+                echo "WebSocket路径: $WS_PATH" >> $SHARE_FILE
+                
+                # 生成VMess分享链接 (Base64编码)
+                VMESS_JSON=$(cat <<EOF
+{
+  "v": "2",
+  "ps": "XrayL-${CURRENT_IP}-${CURRENT_PORT}",
+  "add": "$CURRENT_IP",
+  "port": "$CURRENT_PORT",
+  "id": "$UUID",
+  "aid": "0",
+  "scy": "auto",
+  "net": "ws",
+  "type": "none",
+  "host": "",
+  "path": "$WS_PATH",
+  "tls": ""
+}
+EOF
+                )
+                VMESS_BASE64=$(echo "$VMESS_JSON" | base64 -w 0)
+                echo "vmess分享链接: vmess://$VMESS_BASE64" >> $SHARE_FILE
+                ;;
+            "http")
+                if [[ $ENABLE_AUTH =~ ^[Yy]$ ]]; then
+                    echo "协议: HTTP代理 (带认证)" >> $SHARE_FILE
+                    echo "用户名: $PROXY_USER" >> $SHARE_FILE
+                    echo "密码: $PROXY_PASS" >> $SHARE_FILE
+                    echo "分享链接: http://$PROXY_USER:$PROXY_PASS@$CURRENT_IP:$CURRENT_PORT" >> $SHARE_FILE
+                else
+                    echo "协议: HTTP代理 (无认证)" >> $SHARE_FILE
+                    echo "分享链接: http://$CURRENT_IP:$CURRENT_PORT" >> $SHARE_FILE
+                fi
+                echo "HTTP路径: $HTTP_PATH" >> $SHARE_FILE
+                echo "允许传输: $ALLOWED_TRANSPORTS" >> $SHARE_FILE
+                ;;
+        esac
+        echo "" >> $SHARE_FILE
+    done
+
+    # 写入配置文件
+    echo -e "$config_content" >/etc/xrayL/config.toml
+    if [ $? -ne 0 ]; then
+        echo "错误：无法写入配置文件" >&2
+        exit 1
+    fi
+
+    # 重启服务
+    systemctl restart xrayL.service
+    if systemctl is-active --quiet xrayL.service; then
+        echo -e "\033[32mXray服务启动成功\033[0m"
+        systemctl --no-pager status xrayL.service
+    else
+        echo -e "\033[31mXray服务启动失败，请检查配置\033[0m"
+        journalctl -u xrayL.service -n 10 --no-pager
+        exit 1
+    fi
+
+    # 生成多种格式的配置文件
+    generate_config_files "$config_type" "$SHARE_DIR" "$SHARE_FILE"
+
+    # 输出配置信息
+    echo -e "\n\033[32m=== 配置已生成 ===\033[0m"
+    echo "协议类型: $config_type"
+    echo "起始端口: $START_PORT"
+    echo "结束端口: $(($START_PORT + ${#IP_ADDRESSES[@]} - 1))"
+    echo "有效IP列表: ${IP_ADDRESSES[*]}"
+    
+    case $config_type in
+        "socks")
+            if [[ $ENABLE_AUTH =~ ^[Yy]$ ]]; then
+                echo -e "\033[33m认证方式: 用户名密码认证\033[0m"
+                echo "用户名: $PROXY_USER"
+                echo "密码: $PROXY_PASS"
+            else
+                echo -e "\033[33m认证方式: 无认证 (匿名访问)\033[0m"
+            fi
+            ;;
+        "vmess")
+            echo -e "\033[33mVmess配置:\033[0m"
+            echo "UUID: $UUID"
+            echo "WebSocket路径: $WS_PATH"
+            ;;
+        "http")
+            if [[ $ENABLE_AUTH =~ ^[Yy]$ ]]; then
+                echo -e "\033[33m认证方式: 用户名密码认证\033[0m"
+                echo "用户名: $PROXY_USER"
+                echo "密码: $PROXY_PASS"
+            else
+                echo -e "\033[33m认证方式: 无认证\033[0m"
+            fi
+            echo "HTTP路径: $HTTP_PATH"
+            echo "允许传输: $ALLOWED_TRANSPORTS"
+            ;;
+    esac
+    
+    echo -e "\n\033[36m配置详情已保存至: $SHARE_DIR\033[0m"
+    echo -e "\033[36m访问日志路径: /var/log/xrayL/access.log\033[0m"
+    echo "使用以下命令查看实时日志:"
+    echo "tail -f /var/log/xrayL/access.log | jq -r '. | select(.msg == \"inbound connection accepted\") | .remoteAddr'"
+    
+    # 显示分享文件内容
+    echo -e "\n\033[35m=== 文本配置详情 ===\033[0m"
+    cat $SHARE_FILE
+    
+    # 显示JSON文件内容作为验证
+    echo -e "\n\033[35m=== JSON配置验证 ===\033[0m"
+    if [ -f "$share_dir/json/${config_type}_config_$timestamp.json" ]; then
+        cat "$share_dir/json/${config_type}_config_$timestamp.json"
+    fi
+}
+
+stats_ips() {
+    echo -e "\n\033[34m=== 连接统计功能 ===\033[0m"
+    if ! command -v jq &> /dev/null; then
+        echo "检测到系统未安装jq，正在自动安装..."
+        if command -v apt-get >/dev/null 2>&1; then
+            apt-get install -y jq
+        elif command -v yum >/dev/null 2>&1; then
+            yum install -y jq
+        else
+            echo "错误：无法安装jq，请手动安装" >&2
+            exit 1
+        fi
+    fi
+    
+    if [ ! -f "/var/log/xrayL/access.log" ]; then
+        echo "错误：访问日志文件不存在" >&2
+        exit 1
+    fi
+    
+    echo -e "\033[36m最近100个连接IP:\033[0m"
+    tail -n 100 /var/log/xrayL/access.log | jq -r 'select(.msg == "inbound connection accepted") | .remoteAddr' | cut -d':' -f1 | sort | uniq -c | sort -nr | head -n 20
+    
+    echo -e "\n\033[36m历史连接TOP20:\033[0m"
+    jq -r 'select(.msg == "inbound connection accepted") | .remoteAddr' /var/log/xrayL/access.log 2>/dev/null | cut -d':' -f1 | sort | uniq -c | sort -nr | head -n 20
+}
+
+list_configs() {
+    echo -e "\n\033[34m=== 现有配置文件 ===\033[0m"
+    if [ -d "$CONFIG_BASE_DIR" ]; then
+        find "$CONFIG_BASE_DIR" -name "*.txt" -type f | while read file; do
+            echo "文件: $file"
+            echo "生成时间: $(grep "生成时间:" "$file" | head -1 | cut -d: -f2-)"
+            echo "协议类型: $(grep "协议类型:" "$file" | head -1 | cut -d: -f2-)"
+            echo "目录: $(dirname "$file")"
+            echo "---"
+        done
+    else
+        echo "未找到任何配置文件"
+    fi
+}
+
+check_bbr_status() {
+    echo -e "\n\033[34m=== BBR 状态检查 ===\033[0m"
+    
+    # 检查当前拥塞控制算法
+    CURRENT_CC=$(sysctl net.ipv4.tcp_congestion_control 2>/dev/null | awk '{print $3}')
+    if [ "$CURRENT_CC" = "bbr" ]; then
+        echo -e "\033[32m✓ BBR 已启用\033[0m"
+    else
+        echo -e "\033[31m✗ BBR 未启用\033[0m"
+        echo "当前拥塞控制算法: $CURRENT_CC"
+    fi
+    
+    # 检查BBR模块是否加载
+    if lsmod | grep -q bbr; then
+        echo -e "\033[32m✓ BBR 模块已加载\033[0m"
+    else
+        echo -e "\033[31m✗ BBR 模块未加载\033[0m"
+    fi
+    
+    # 显示当前队列规则
+    CURRENT_QDISC=$(sysctl net.core.default_qdisc 2>/dev/null | awk '{print $3}')
+    echo "当前队列规则: $CURRENT_QDISC"
+}
+
+main() {
+    case "$1" in
+        "stats")
+            stats_ips
+            exit 0
+            ;;
+        "list")
+            list_configs
+            exit 0
+            ;;
+        "bbr")
+            install_bbr
+            exit 0
+            ;;
+        "bbr-status")
+            check_bbr_status
+            exit 0
+            ;;
+        "bbr-manual")
+            enable_bbr_manual
+            exit 0
+            ;;
+    esac
+
+    # 显示欢迎信息
+    echo -e "\033[36m=== XrayL 配置脚本 ===\033[0m"
+    echo "支持功能:"
+    echo "  - 安装最新版 Xray"
+    echo "  - 配置 SOCKS/VMess/HTTP 代理"
+    echo "  - 安装 BBR 暴力加速"
+    echo "  - 连接统计和配置管理"
+    echo "  - 多种格式配置文件导出"
+    echo "  - 二维码生成"
+    echo ""
+
+    # 检查Xray是否已安装
+    if ! command -v xrayL &> /dev/null && [ ! -f "/usr/local/bin/xrayL" ] && ! command -v xray &> /dev/null; then
+        echo -e "\033[33m检测到系统未安装Xray，开始安装...\033[0m"
+        install_xray
+    fi
+
+    if [ $# -ge 1 ]; then
+        config_type="$1"
+    else
+        echo "请选择要执行的操作:"
+        echo "1) 配置 SOCKS 代理"
+        echo "2) 配置 VMess 代理" 
+        echo "3) 配置 HTTP 代理"
+        echo "4) 安装 BBR 加速"
+        echo "5) 检查 BBR 状态"
+        echo "6) 连接统计"
+        echo "7) 列出配置文件"
+        read -p "请输入选择 (1-7): " choice
+        
+        case $choice in
+            1) config_type="socks" ;;
+            2) config_type="vmess" ;;
+            3) config_type="http" ;;
+            4) 
+                install_bbr
+                exit 0
+                ;;
+            5)
+                check_bbr_status
+                exit 0
+                ;;
+            6)
+                stats_ips
+                exit 0
+                ;;
+            7)
+                list_configs
+                exit 0
+                ;;
+            *)
+                echo "无效选择"
+                exit 1
+                ;;
+        esac
+    fi
+
+    case $config_type in
+        "socks"|"vmess"|"http")
+            config_xray "$config_type"
+            ;;
+        *)
+            echo -e "\033[31m错误: 不支持的协议类型!\033[0m"
+            echo "使用示例:"
+            echo "$0          # 交互式配置"
+            echo "$0 socks    # 快速配置SOCKS"
+            echo "$0 vmess    # 快速配置VMess" 
+            echo "$0 http     # 快速配置HTTP代理"
+            echo "$0 bbr      # 安装BBR加速"
+            echo "$0 bbr-status # 检查BBR状态"
+            echo "$0 bbr-manual # 手动启用BBR"
+            echo "$0 stats    # 查看连接统计"
+            echo "$0 list     # 列出所有配置文件"
+            exit 1
+            ;;
+    esac
+}
+
+main "$@"
