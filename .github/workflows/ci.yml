@@ -23,12 +23,5 @@ jobs:
         shell: bash
         run: |
           test "$(cat VERSION)" = "$(bash Xraysocks-DFauth.sh --version)"
-      - name: Public IPv4 selection tests
+      - name: Public IPv4 and exporter tests
         run: bash tests/test_public_ip.sh Xraysocks-DFauth.sh
-      - name: Confirm SOCKS endpoint examples stay on one public IPv4
-        shell: bash
-        run: |
-          ip=151.242.11.70
-          links=$(printf 'socks5://:@%s:%s\n' "$ip" 23049 23050)
-          printf '%s\n' "$links"
-          test "$(printf '%s\n' "$links" | grep -c '^socks5://:@151\.242\.11\.70:')" -eq 2
