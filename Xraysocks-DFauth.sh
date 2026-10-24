@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # XrayL configuration utility
-# Version: 2.2.0
+# Version: 2.3.0
 # Change log: see CHANGELOG.md in repository.
 
-SCRIPT_VERSION="2.2.0"
+SCRIPT_VERSION="2.3.0"
 # -----------------------------------------------------------------------------
 # Shared helpers: diagnostics, dependency checks, and safe entry-point behavior
 # -----------------------------------------------------------------------------
@@ -655,8 +655,12 @@ EOF
 
 # Build valid Xray JSON. Xray's native configuration format is JSON, not TOML.
 generate_runtime_config() {
-    local config_type="$1" start_port="$2" port_count="$3" output_file="$4"
+    local config_type="${1:-}" start_port="${2:-}" port_count="${3:-}" output_file="${4:-}"
     local temp_dir inbound_file port_index port tag
+    case "$config_type" in socks|vmess|http) ;; *) log_error "不支持的运行配置类型"; return 1 ;; esac
+    validate_port_range "$start_port" "$port_count" || { log_error "运行配置端口范围无效"; return 1; }
+    [[ -n "$output_file" ]] || { log_error "运行配置输出路径不能为空"; return 1; }
+    require_command jq || return 1
     temp_dir=$(mktemp -d) || return 1
 
     for ((port_index = 0; port_index < port_count; port_index++)); do
@@ -885,14 +889,20 @@ EOF
     fi
     chown "nobody:$(detect_group)" "$staged_config" || { rm -f "$staged_config"; log_error "无法设置配置文件所有者"; return 1; }
     chmod 640 "$staged_config"
+    local backup_config="" had_previous_config=0
     if [[ -f "$runtime_config" ]]; then
-        cp -a "$runtime_config" "${runtime_config}.bak.$(date +%Y%m%d_%H%M%S)" || {
+        backup_config="${runtime_config}.bak.$(date +%Y%m%d_%H%M%S)"
+        cp -a "$runtime_config" "$backup_config" || {
             rm -f "$staged_config"
             log_error "备份旧配置失败，取消更新"
             return 1
         }
+        had_previous_config=1
     fi
-    mv -f "$staged_config" "$runtime_config" || return 1
+    mv -f "$staged_config" "$runtime_config" || {
+        rm -f "$staged_config"
+        return 1
+    }
 
     # Refresh the service unit so upgrades from the legacy TOML path use JSON.
     cat > /etc/systemd/system/xrayL.service <<'UNIT'
@@ -909,18 +919,33 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 UNIT
-    systemctl daemon-reload || return 1
-
-    # Restart the service only after the staged configuration is valid.
-    systemctl restart xrayL.service
-    if systemctl is-active --quiet xrayL.service; then
-        echo -e "\033[32mXray服务启动成功\033[0m"
-        systemctl --no-pager status xrayL.service
-    else
-        echo -e "\033[31mXray服务启动失败，请检查配置\033[0m"
-        journalctl -u xrayL.service -n 10 --no-pager
-        exit 1
+    if ! systemctl daemon-reload; then
+        log_error "systemd 重新加载失败，开始回滚配置"
+        if (( had_previous_config )); then cp -a "$backup_config" "$runtime_config"; else rm -f "$runtime_config"; fi
+        systemctl daemon-reload >/dev/null 2>&1 || true
+        return 1
     fi
+
+    # If the new service fails, restore the previous config and try to recover service.
+    if ! systemctl restart xrayL.service || ! systemctl is-active --quiet xrayL.service; then
+        log_error "新配置启动失败，正在回滚"
+        journalctl -u xrayL.service -n 20 --no-pager >&2 || true
+        if (( had_previous_config )); then
+            cp -a "$backup_config" "$runtime_config" || {
+                log_error "严重错误：旧配置回滚失败，备份仍保留在 $backup_config"
+                return 1
+            }
+            log_warn "已恢复旧配置：$backup_config"
+            systemctl restart xrayL.service || log_error "旧配置恢复后服务仍未启动，请检查 journalctl"
+        else
+            rm -f "$runtime_config"
+            systemctl stop xrayL.service >/dev/null 2>&1 || true
+            log_warn "没有可恢复的旧配置，已移除失败配置"
+        fi
+        return 1
+    fi
+    echo -e "\033[32mXray服务启动成功\033[0m"
+    systemctl --no-pager status xrayL.service || true
 
     # 生成多种格式的配置文件
     generate_config_files "$config_type" "$SHARE_DIR" "$SHARE_FILE"
