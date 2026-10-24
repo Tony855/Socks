@@ -661,6 +661,10 @@ generate_runtime_config() {
     validate_port_range "$start_port" "$port_count" || { log_error "运行配置端口范围无效"; return 1; }
     [[ -n "$output_file" ]] || { log_error "运行配置输出路径不能为空"; return 1; }
     require_command jq || return 1
+    if [[ "$config_type" == "vmess" && ! "${PROXY_UUID_OVERRIDE:-${UUID:-}}" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]]; then
+        log_error "VMess UUID 格式无效"
+        return 1
+    fi
     temp_dir=$(mktemp -d) || return 1
 
     for ((port_index = 0; port_index < port_count; port_index++)); do
