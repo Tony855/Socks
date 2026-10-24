@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source_script=${1:?script path required}
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+sed '$d' "$source_script" > "$tmp/functions.sh"
+# shellcheck disable=SC1090
+source "$tmp/functions.sh"
+
+pass=0
+fail() { echo "FAIL: $*" >&2; exit 1; }
+assert_public() { is_public_ipv4 "$1" || fail "expected public IPv4: $1"; pass=$((pass+1)); }
+assert_nonpublic() { if is_public_ipv4 "$1"; then fail "expected non-public IPv4: $1"; fi; pass=$((pass+1)); }
+assert_public 151.242.11.70
+assert_public 8.8.8.8
+assert_nonpublic 10.0.0.1
+assert_nonpublic 192.168.1.1
+assert_nonpublic 172.16.0.1
+assert_nonpublic 127.0.0.1
+assert_nonpublic 169.254.1.2
+assert_nonpublic 100.64.1.2
+assert_nonpublic 192.0.2.2
+assert_nonpublic 198.51.100.10
+assert_nonpublic 203.0.113.10
+assert_nonpublic 224.0.0.1
+assert_nonpublic 256.1.1.1
+assert_nonpublic not-an-ip
+assert_nonpublic 192.88.99.1
+[[ "$(PUBLIC_IPV4_OVERRIDE=151.242.11.70 detect_public_ipv4)" == "151.242.11.70" ]] || fail 'override public address'
+pass=$((pass+1))
+if PUBLIC_IPV4_OVERRIDE=192.168.1.1 detect_public_ipv4 >/dev/null 2>&1; then fail 'private override should be rejected'; fi
+pass=$((pass+1))
+
+PUBLIC_IPV4=151.242.11.70
+IP_ADDRESSES=(0.0.0.0 0.0.0.0)
+START_PORT=23049
+PROXY_USER=""
+PROXY_PASS=""
+UUID=00000000-0000-4000-8000-000000000001
+WS_PATH=/ws
+HTTP_PATH=/http
+ALLOWED_TRANSPORTS=http,https
+out="$tmp/out"
+mkdir -p "$out"/json "$out"/clients "$out"/qrcodes "$out"/import
+generate_socks_configs "$out" test
+grep -Fxq 'socks5://:@151.242.11.70:23049' "$out/import/socks_import_test.txt" || fail 'SOCKS endpoint port 23049'
+grep -Fxq 'socks5://:@151.242.11.70:23050' "$out/import/socks_import_test.txt" || fail 'SOCKS endpoint port 23050'
+python3 - "$out/json/socks_config_test.json" <<'PYTHON'
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert [s['server'] for s in d['servers']]==['151.242.11.70','151.242.11.70']
+assert [s['port'] for s in d['servers']]==[23049,23050]
+PYTHON
+pass=$((pass+1))
+generate_vmess_configs "$out" test
+python3 - "$out/json/vmess_config_test.json" <<'PYTHON'
+import json,sys,base64
+d=json.load(open(sys.argv[1]))
+assert [s['server'] for s in d['servers']]==['151.242.11.70','151.242.11.70']
+for s in d['servers']:
+ j=json.loads(base64.b64decode(s['vmess_link'].split('://',1)[1]))
+ assert j['add']=='151.242.11.70'
+PYTHON
+pass=$((pass+1))
+generate_http_configs "$out" test
+python3 - "$out/json/http_config_test.json" <<'PYTHON'
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert [s['server'] for s in d['servers']]==['151.242.11.70','151.242.11.70']
+assert [s['port'] for s in d['servers']]==[23049,23050]
+PYTHON
+pass=$((pass+1))
+echo "PASS: $pass public IPv4 and exporter tests"

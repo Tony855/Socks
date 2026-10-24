@@ -1,1 +1,28 @@
-# Socks
+# XrayL SOCKS / VMess / HTTP script
+
+Current version: `2.0.0` (`VERSION`, `CHANGELOG.md`).
+
+Client-facing configuration exports use a single public IPv4 address, independent of local interface and listener addresses. IPv6 and private/local addresses are not exported as the client connection endpoint.
+
+## Public IPv4 selection
+
+- Set `PUBLIC_IPV4_OVERRIDE` when the server is behind NAT or the public IPv4 is not configured on a local interface.
+- Otherwise the script checks globally scoped local IPv4 addresses, then IPv4-only public discovery endpoints.
+- If no public IPv4 can be validated, configuration generation stops rather than falling back to a private address or IPv6.
+
+Example:
+
+```bash
+PUBLIC_IPV4_OVERRIDE=151.242.11.70 bash Xraysocks-DFauth.sh socks
+```
+
+The default start port is `23049` and the default port count is `2`, yielding endpoints such as:
+
+```text
+socks5://:@151.242.11.70:23049
+socks5://:@151.242.11.70:23050
+```
+
+Use `bash Xraysocks-DFauth.sh --version` to print the version. Use `PUBLIC_IPV4_OVERRIDE=151.242.11.70 bash Xraysocks-DFauth.sh --detect-public-ip` to validate and print the endpoint address.
+
+The CI suite validates shell syntax, IPv4 classification, version consistency, and SOCKS/VMess/HTTP export data. It deliberately does not install Xray, start/restart system services, or modify the host.

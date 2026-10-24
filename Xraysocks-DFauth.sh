@@ -1,10 +1,17 @@
-#!/bin/bash
+#!/usr/bin/env bash
+# XrayL configuration utility
+# Version: 2.0.0
+# Change log: see CHANGELOG.md in repository.
 
+SCRIPT_VERSION="2.0.0"
 DEFAULT_START_PORT=23049                         # 默认起始端口
 DEFAULT_WS_PATH="/ws"                            # 默认ws路径
 DEFAULT_HTTP_PATH="/http"                        # 默认http路径
 DEFAULT_UUID=$(cat /proc/sys/kernel/random/uuid) # 默认随机UUID
-IP_ADDRESSES=($(hostname -I))                    # 获取本机所有IP地址
+# Public connection address is deliberately separate from local interface/listener addresses.
+# All exported client endpoints use the first detected public IPv4 address.
+PUBLIC_IPV4=""
+IP_ADDRESSES=()                                  # local address list retained for legacy display only
 CONFIG_BASE_DIR="./xrayL"                        # 配置文件基础目录
 
 # 全局变量存储认证信息
@@ -15,6 +22,73 @@ WS_PATH=""
 HTTP_PATH=""
 ALLOWED_TRANSPORTS=""
 START_PORT=""
+
+
+# Return a public IPv4 address only. Private, loopback, link-local, CGNAT,
+# documentation, multicast and reserved IPv4 ranges are rejected.
+is_public_ipv4() {
+    local ip="$1" a b c d
+    [[ "$ip" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+    a=${BASH_REMATCH[1]}; b=${BASH_REMATCH[2]}; c=${BASH_REMATCH[3]}; d=${BASH_REMATCH[4]}
+    (( a <= 255 && b <= 255 && c <= 255 && d <= 255 )) || return 1
+    (( a != 0 && a != 10 && a != 127 && a < 224 )) || return 1
+    (( a != 169 || b != 254 )) || return 1
+    (( a != 172 || b < 16 || b > 31 )) || return 1
+    (( a != 192 || b != 168 )) || return 1
+    (( a != 100 || b < 64 || b > 127 )) || return 1
+    (( a != 192 || b != 0 || c != 0 )) || return 1
+    (( a != 192 || b != 0 || c != 2 )) || return 1
+    (( a != 192 || b != 88 || c != 99 )) || return 1
+    (( a != 198 || (b != 18 && b != 19) )) || return 1
+    (( a != 198 || b != 51 || c != 100 )) || return 1
+    (( a != 203 || b != 0 || c != 113 )) || return 1
+    return 0
+}
+
+# Prefer an explicit operator override, then the first public IPv4 configured
+# locally, then public IPv4 discovery endpoints. Never fall back to IPv6.
+detect_public_ipv4() {
+    local candidate source
+    if [[ -n "${PUBLIC_IPV4_OVERRIDE:-}" ]]; then
+        if is_public_ipv4 "$PUBLIC_IPV4_OVERRIDE"; then
+            printf '%s\n' "$PUBLIC_IPV4_OVERRIDE"
+            return 0
+        fi
+        echo "错误：PUBLIC_IPV4_OVERRIDE 不是有效的公网 IPv4 地址" >&2
+        return 1
+    fi
+
+    if command -v ip >/dev/null 2>&1; then
+        while IFS= read -r candidate; do
+            candidate=${candidate%%/*}
+            if is_public_ipv4 "$candidate"; then
+                printf '%s\n' "$candidate"
+                return 0
+            fi
+        done < <(ip -o -4 addr show scope global 2>/dev/null | awk '{print $4}')
+    fi
+
+    for source in https://api.ipify.org https://ipv4.icanhazip.com https://checkip.amazonaws.com; do
+        if command -v curl >/dev/null 2>&1; then
+            candidate=$(curl -4 -fsS --connect-timeout 3 --max-time 6 "$source" 2>/dev/null | tr -d '[:space:]' || true)
+            if is_public_ipv4 "$candidate"; then
+                printf '%s\n' "$candidate"
+                return 0
+            fi
+        fi
+    done
+
+    echo "错误：无法自动检测公网 IPv4。请设置 PUBLIC_IPV4_OVERRIDE=你的公网IPv4 后重试。" >&2
+    return 1
+}
+
+initialize_server_addresses() {
+    PUBLIC_IPV4=$(detect_public_ipv4) || return 1
+    # Bind all proxy listeners on IPv4 wildcard so routing/NAT can reach them;
+    # never bind a listener to the public endpoint as if it were a local address.
+    IP_ADDRESSES=("0.0.0.0")
+    echo "对外连接服务器 IPv4：$PUBLIC_IPV4"
+}
 
 detect_group() {
     if grep -q '^nobody:' /etc/group; then
@@ -66,7 +140,7 @@ install_xray() {
     if [ ! -f "/usr/local/bin/xray" ]; then
         echo "错误：Xray安装失败，尝试备用安装方法..." >&2
         # 备用安装方法
-        LATEST_VERSION=$(curl -s https://api.github.com/repos/XTLS/Xray-core/releases/latest | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/')
+        LATEST_VERSION=$(curl -s https://api.github.com/repos/XTLS/Xray-core/releases/latest | grep '"tag_name":' | sed -E 's/.*\"([^\"]+)\".*/\1/')
         if [ -z "$LATEST_VERSION" ]; then
             LATEST_VERSION="v1.8.11"
         fi
@@ -219,7 +293,7 @@ EOF
     # 写入服务器列表
     for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
         local current_port=$((START_PORT + i))
-        local current_ip=${IP_ADDRESSES[i]}
+        local current_ip=$PUBLIC_IPV4
         
         # 判断是否需要添加逗号
         if [ $i -gt 0 ]; then
@@ -258,7 +332,7 @@ EOF
 
     for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
         local current_port=$((START_PORT + i))
-        local current_ip=${IP_ADDRESSES[i]}
+        local current_ip=$PUBLIC_IPV4
         cat >> "$proxifier_file" <<EOF
         <Proxy id="$((i + 1))" type="SOCKS5">
             <Address>$current_ip</Address>
@@ -292,14 +366,14 @@ EOF
     local import_file="$share_dir/import/socks_import_$timestamp.txt"
     for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
         local current_port=$((START_PORT + i))
-        local current_ip=${IP_ADDRESSES[i]}
+        local current_ip=$PUBLIC_IPV4
         echo "socks5://$PROXY_USER:$PROXY_PASS@$current_ip:$current_port" >> "$import_file"
     done
 
     # 生成二维码
     for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
         local current_port=$((START_PORT + i))
-        local current_ip=${IP_ADDRESSES[i]}
+        local current_ip=$PUBLIC_IPV4
         local qr_content="socks5://$PROXY_USER:$PROXY_PASS@$current_ip:$current_port"
         local qr_file="$share_dir/qrcodes/socks_$((i + 1))_$timestamp.png"
         
@@ -333,7 +407,7 @@ EOF
     # 写入服务器列表
     for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
         local current_port=$((START_PORT + i))
-        local current_ip=${IP_ADDRESSES[i]}
+        local current_ip=$PUBLIC_IPV4
         
         # 判断是否需要添加逗号
         if [ $i -gt 0 ]; then
@@ -388,7 +462,7 @@ EOF
 
     for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
         local current_port=$((START_PORT + i))
-        local current_ip=${IP_ADDRESSES[i]}
+        local current_ip=$PUBLIC_IPV4
         
         # 判断是否需要添加逗号
         if [ $i -gt 0 ]; then
@@ -418,7 +492,7 @@ EOF
     local import_file="$share_dir/import/vmess_import_$timestamp.txt"
     for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
         local current_port=$((START_PORT + i))
-        local current_ip=${IP_ADDRESSES[i]}
+        local current_ip=$PUBLIC_IPV4
         
         local vmess_json=$(cat <<VMESS
 {
@@ -444,7 +518,7 @@ VMESS
     # 生成二维码
     for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
         local current_port=$((START_PORT + i))
-        local current_ip=${IP_ADDRESSES[i]}
+        local current_ip=$PUBLIC_IPV4
         
         local vmess_json=$(cat <<VMESS
 {
@@ -500,7 +574,7 @@ EOF
     # 写入服务器列表
     for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
         local current_port=$((START_PORT + i))
-        local current_ip=${IP_ADDRESSES[i]}
+        local current_ip=$PUBLIC_IPV4
         
         # 判断是否需要添加逗号
         if [ $i -gt 0 ]; then
@@ -528,14 +602,14 @@ EOF
     local import_file="$share_dir/import/http_import_$timestamp.txt"
     for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
         local current_port=$((START_PORT + i))
-        local current_ip=${IP_ADDRESSES[i]}
+        local current_ip=$PUBLIC_IPV4
         echo "http://$PROXY_USER:$PROXY_PASS@$current_ip:$current_port" >> "$import_file"
     done
 
     # 生成二维码
     for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
         local current_port=$((START_PORT + i))
-        local current_ip=${IP_ADDRESSES[i]}
+        local current_ip=$PUBLIC_IPV4
         local qr_content="http://$PROXY_USER:$PROXY_PASS@$current_ip:$current_port"
         local qr_file="$share_dir/qrcodes/http_$((i + 1))_$timestamp.png"
         
@@ -566,6 +640,18 @@ config_xray() {
 
     read -p "起始端口 (默认 $DEFAULT_START_PORT): " START_PORT
     START_PORT=${START_PORT:-$DEFAULT_START_PORT}
+    if ! [[ "$START_PORT" =~ ^[0-9]+$ ]] || (( START_PORT < 1 || START_PORT > 65535 )); then
+        echo "错误：起始端口必须是 1-65535 的整数" >&2
+        return 1
+    fi
+    read -r -p "生成端口数量 (默认 2): " PORT_COUNT
+    PORT_COUNT=${PORT_COUNT:-2}
+    if ! [[ "$PORT_COUNT" =~ ^[0-9]+$ ]] || (( PORT_COUNT < 1 || PORT_COUNT > 1000 || START_PORT + PORT_COUNT - 1 > 65535 )); then
+        echo "错误：端口数量无效，或端口范围超过 65535" >&2
+        return 1
+    fi
+    IP_ADDRESSES=()
+    for ((port_index=0; port_index<PORT_COUNT; port_index++)); do IP_ADDRESSES+=("0.0.0.0"); done
 
     # 认证开关
     if [ "$config_type" == "socks" ] || [ "$config_type" == "http" ]; then
@@ -599,7 +685,6 @@ config_xray() {
 
     if [ "$config_type" == "http" ]; then
         read -p "HTTP 路径 (默认 $DEFAULT_HTTP_PATH): " HTTP_PATH
-        HTTP_PATH=${HTTP_PATH:-$DEFAULT_HTTP_PATH}
         read -p "允许传输类型 (默认 http,https): " ALLOWED_TRANSPORTS
         ALLOWED_TRANSPORTS=${ALLOWED_TRANSPORTS:-http,https}
         echo -e "\033[33m已设置HTTP配置 - 路径: $HTTP_PATH 允许传输: $ALLOWED_TRANSPORTS\033[0m"
@@ -618,12 +703,12 @@ config_xray() {
     echo "协议类型: $config_type" >> $SHARE_FILE
     echo "起始端口: $START_PORT" >> $SHARE_FILE
     echo "结束端口: $(($START_PORT + ${#IP_ADDRESSES[@]} - 1))" >> $SHARE_FILE
-    echo "服务器IP列表: ${IP_ADDRESSES[*]}" >> $SHARE_FILE
+    echo "对外连接服务器 IPv4: $PUBLIC_IPV4" >> "$SHARE_FILE"
     echo "" >> $SHARE_FILE
 
     for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
         CURRENT_PORT=$((START_PORT + i))
-        CURRENT_IP=${IP_ADDRESSES[i]}
+        CURRENT_IP=$PUBLIC_IPV4
         
         config_content+="[[inbounds]]\n"
         config_content+="port = $CURRENT_PORT\n"
@@ -636,14 +721,14 @@ config_xray() {
                 if [[ $ENABLE_AUTH =~ ^[Yy]$ ]]; then
                     config_content+="auth = \"password\"\n"
                     config_content+="udp = true\n"
-                    config_content+="ip = \"${CURRENT_IP}\"\n"
+                    config_content+="listen = \"0.0.0.0\"\n"
                     config_content+="[[inbounds.settings.accounts]]\n"
                     config_content+="user = \"$PROXY_USER\"\n"
                     config_content+="pass = \"$PROXY_PASS\"\n"
                 else
                     config_content+="auth = \"noauth\"\n"
                     config_content+="udp = true\n"
-                    config_content+="ip = \"${CURRENT_IP}\"\n"
+                    config_content+="ip = \"0.0.0.0\"\n"
                 fi
                 ;;
             "vmess")
@@ -666,7 +751,6 @@ config_xray() {
         esac
 
         config_content+="[[outbounds]]\n"
-        config_content+="sendThrough = \"${CURRENT_IP}\"\n"
         config_content+="protocol = \"freedom\"\n"
         config_content+="tag = \"tag_$((i + 1))\"\n\n"
 
@@ -737,7 +821,7 @@ EOF
     done
 
     # 写入配置文件
-    echo -e "$config_content" >/etc/xrayL/config.toml
+    printf '%b' "$config_content" >/etc/xrayL/config.toml
     if [ $? -ne 0 ]; then
         echo "错误：无法写入配置文件" >&2
         exit 1
@@ -762,7 +846,7 @@ EOF
     echo "协议类型: $config_type"
     echo "起始端口: $START_PORT"
     echo "结束端口: $(($START_PORT + ${#IP_ADDRESSES[@]} - 1))"
-    echo "有效IP列表: ${IP_ADDRESSES[*]}"
+    echo "对外连接服务器 IPv4: $PUBLIC_IPV4"
     
     case $config_type in
         "socks")
@@ -809,7 +893,7 @@ EOF
 }
 
 stats_ips() {
-    echo -e "\n\033[34m=== 连接统计功能 ===\033[0m"
+    echo -e "\n\033[34m=== 连接统计功能 \033[0m"
     if ! command -v jq &> /dev/null; then
         echo "检测到系统未安装jq，正在自动安装..."
         if command -v apt-get >/dev/null 2>&1; then
@@ -874,7 +958,15 @@ check_bbr_status() {
 }
 
 main() {
-    case "$1" in
+    case "${1:-}" in
+        "--version"|"version")
+            echo "$SCRIPT_VERSION"
+            return 0
+            ;;
+        "--detect-public-ip")
+            detect_public_ipv4
+            return $?
+            ;;
         "stats")
             stats_ips
             exit 0
@@ -897,8 +989,14 @@ main() {
             ;;
     esac
 
+    # Resolve a single public IPv4 before generating client-facing endpoints.
+    # IP detection is required only for configuration generation, not stats/list/BBR utilities.
+    if [[ "${1:-}" == "socks" || "${1:-}" == "vmess" || "${1:-}" == "http" || $# -eq 0 ]]; then
+        initialize_server_addresses || exit 1
+    fi
+
     # 显示欢迎信息
-    echo -e "\033[36m=== XrayL 配置脚本 ===\033[0m"
+    echo -e "\033[36m=== XrayL 配置脚本 v${SCRIPT_VERSION} ===\033[0m"
     echo "支持功能:"
     echo "  - 安装最新版 Xray"
     echo "  - 配置 SOCKS/VMess/HTTP 代理"

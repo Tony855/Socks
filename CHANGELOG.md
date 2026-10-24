@@ -1,0 +1,10 @@
+# Changelog
+
+## 2.0.0 - 2026-10-24
+- Separate the client-facing server address from local interface/listener addresses.
+- Export SOCKS5, VMess, and HTTP client endpoints using the same detected public IPv4; IPv6 is never advertised as the endpoint.
+- Add `PUBLIC_IPV4_OVERRIDE` for NAT/provider environments where the public IPv4 is not assigned to a local interface.
+- Reject private, loopback, link-local, carrier-grade NAT, documentation, multicast, and reserved IPv4 ranges during detection.
+- Add `--version` and `--detect-public-ip` commands.
+- Validate port input and add a configurable port count (default two ports, starting at 23049).
+- Add GitHub Actions checks for syntax, version consistency, IP classification, and real protocol export functions.

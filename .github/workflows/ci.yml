@@ -1,0 +1,27 @@
+name: Script CI
+
+on:
+  push:
+    branches: [main, 'fix/**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shell-tests:
+    name: Bash syntax and public IPv4 tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Check Bash syntax
+        run: bash -n Xraysocks-DFauth.sh
+      - name: Check version consistency
+        shell: bash
+        run: |
+          test "$(cat VERSION)" = "$(bash Xraysocks-DFauth.sh --version)"
+      - name: Public IPv4 and exporter tests
+        run: bash tests/test_public_ip.sh Xraysocks-DFauth.sh
