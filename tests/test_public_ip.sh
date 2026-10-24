@@ -29,4 +29,47 @@ assert_nonpublic not-an-ip
 pass=$((pass+1))
 if PUBLIC_IPV4_OVERRIDE=192.168.1.1 detect_public_ipv4 >/dev/null 2>&1; then fail 'private override should be rejected'; fi
 pass=$((pass+1))
-echo "PASS: $pass public IPv4 detection tests"
+
+# Exercise real exporters using two ports and a fixed public IPv4.
+PUBLIC_IPV4=151.242.11.70
+IP_ADDRESSES=(0.0.0.0 0.0.0.0)
+START_PORT=23049
+PROXY_USER=""
+PROXY_PASS=""
+UUID=00000000-0000-4000-8000-000000000001
+WS_PATH=/ws
+HTTP_PATH=/http
+ALLOWED_TRANSPORTS=http,https
+out="$tmp/out"
+mkdir -p "$out"/json "$out"/clients "$out"/qrcodes "$out"/import
+generate_socks_configs "$out" test
+grep -Fxq 'socks5://:@151.242.11.70:23049' "$out/import/socks_import_test.txt" || fail 'SOCKS endpoint port 23049'
+grep -Fxq 'socks5://:@151.242.11.70:23050' "$out/import/socks_import_test.txt" || fail 'SOCKS endpoint port 23050'
+python3 - "$out/json/socks_config_test.json" <<'PYTHON'
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert [s['server'] for s in d['servers']]==['151.242.11.70','151.242.11.70']
+assert [s['port'] for s in d['servers']]==[23049,23050]
+PYTHON
+pass=$((pass+1))
+
+generate_vmess_configs "$out" test
+python3 - "$out/json/vmess_config_test.json" <<'PYTHON'
+import json,sys,base64
+d=json.load(open(sys.argv[1]))
+assert [s['server'] for s in d['servers']]==['151.242.11.70','151.242.11.70']
+for s in d['servers']:
+ j=json.loads(base64.b64decode(s['vmess_link'].split('://',1)[1]))
+ assert j['add']=='151.242.11.70'
+PYTHON
+pass=$((pass+1))
+
+generate_http_configs "$out" test
+python3 - "$out/json/http_config_test.json" <<'PYTHON'
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert [s['server'] for s in d['servers']]==['151.242.11.70','151.242.11.70']
+assert [s['port'] for s in d['servers']]==[23049,23050]
+PYTHON
+pass=$((pass+1))
+echo "PASS: $pass public IPv4 and exporter tests"
