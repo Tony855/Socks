@@ -729,8 +729,6 @@ config_xray() {
     config_type=$1
     mkdir -p /etc/xrayL
     
-    # 日志配置（JSON格式）
-
     if [ "$config_type" != "socks" ] && [ "$config_type" != "vmess" ] && [ "$config_type" != "http" ]; then
         echo "类型错误！支持的类型: socks, vmess, http"
         exit 1
@@ -804,20 +802,6 @@ config_xray() {
         CURRENT_PORT=$((START_PORT + i))
         CURRENT_IP=$PUBLIC_IPV4
         
-        case $config_type in
-            "socks")
-                if [[ $ENABLE_AUTH =~ ^[Yy]$ ]]; then
-                else
-                fi
-                ;;
-            "vmess")
-                ;;
-            "http")
-                if [[ $ENABLE_AUTH =~ ^[Yy]$ ]]; then
-                fi
-                ;;
-        esac
-
         # 生成分享链接信息
         echo "=== 配置 $((i + 1)) ===" >> $SHARE_FILE
         echo "服务器: $CURRENT_IP" >> $SHARE_FILE
