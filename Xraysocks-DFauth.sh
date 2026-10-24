@@ -676,8 +676,7 @@ generate_runtime_config() {
               port: $port,
               protocol: $protocol,
               tag: $tag,
-              settings:
-                if $protocol == "socks" then
+              settings: (if $protocol == "socks" then
                   (if $user != "" then
                     {auth:"password", accounts:[{user:$user, pass:$password}], udp:true, ip:"0.0.0.0"}
                    else {auth:"noauth", udp:true, ip:"0.0.0.0"} end)
@@ -687,10 +686,10 @@ generate_runtime_config() {
                   (if $user != "" then
                     {accounts:[{user:$user, pass:$password}], allowTransparent:false, userLevel:0}
                    else {allowTransparent:false, userLevel:0} end)
-                end
-            } + if $protocol == "vmess" then
+                end)
+            } + (if $protocol == "vmess" then
                   {streamSettings:{network:"ws", wsSettings:{path:$ws_path}}}
-                else {} end
+                else {} end)
         ' > "$inbound_file"; then
             rm -rf "$temp_dir"
             log_error "无法生成 Xray inbound JSON（端口 $port）"
