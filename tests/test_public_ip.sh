@@ -103,4 +103,27 @@ assert d["inbounds"][0]["settings"]["allowTransparent"] is False
 PYTHON
 pass=$((pass+1))
 
+
+# Authentication settings must be encoded as JSON values, not interpolated into syntax.
+PROXY_USER='user"quoted'
+PROXY_PASS='pass\word'
+generate_runtime_config socks 27000 1 "$runtime_config" || fail 'generate authenticated SOCKS JSON'
+python3 - "$runtime_config" <<'PYTHON'
+import json,sys
+i=json.load(open(sys.argv[1]))["inbounds"][0]
+assert i["settings"]["auth"] == "password"
+assert i["settings"]["accounts"] == [{"user": 'user"quoted', "pass": 'pass\\word'}]
+PYTHON
+pass=$((pass+1))
+PROXY_USER=""
+PROXY_PASS=""
+if generate_runtime_config invalid 27000 1 "$runtime_config" >/dev/null 2>&1; then fail 'invalid protocol should be rejected'; fi
+pass=$((pass+1))
+if generate_runtime_config socks 65535 2 "$runtime_config" >/dev/null 2>&1; then fail 'overflow port range should be rejected'; fi
+pass=$((pass+1))
+UUID=not-a-uuid
+if generate_runtime_config vmess 27000 1 "$runtime_config" >/dev/null 2>&1; then fail 'invalid VMess UUID should be rejected'; fi
+pass=$((pass+1))
+UUID=00000000-0000-4000-8000-000000000001
+
 echo "PASS: $pass public IPv4, exporter, and runtime-config tests"
