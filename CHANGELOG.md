@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.0 - 2026-10-24
+- Keep runtime implementation in one Bash file while adding shared diagnostic, dependency, and port-range validation helpers.
+- Guard the interactive entry point so tests can source the script without running installation or prompting.
+- Update CI to run on refactor branches and align the repository version metadata.
+
+
 ## 2.0.0 - 2026-10-24
 - Separate the client-facing server address from local interface/listener addresses.
 - Export SOCKS5, VMess, and HTTP client endpoints using the same detected public IPv4; IPv6 is never advertised as the endpoint.

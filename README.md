@@ -1,6 +1,6 @@
 # XrayL SOCKS / VMess / HTTP script
 
-Current version: `2.0.0` (`VERSION`, `CHANGELOG.md`).
+Current version: `2.1.0` (`VERSION`, `CHANGELOG.md`).
 
 Client-facing configuration exports use a single public IPv4 address, independent of local interface and listener addresses. IPv6 and private/local addresses are not exported as the client connection endpoint.
 
@@ -26,3 +26,8 @@ socks5://:@151.242.11.70:23050
 Use `bash Xraysocks-DFauth.sh --version` to print the version. Use `PUBLIC_IPV4_OVERRIDE=151.242.11.70 bash Xraysocks-DFauth.sh --detect-public-ip` to validate and print the endpoint address.
 
 The CI suite validates shell syntax, IPv4 classification, version consistency, and SOCKS/VMess/HTTP export data. It deliberately does not install Xray, start/restart system services, or modify the host.
+
+
+## Script structure (v2.1.0)
+
+The runtime remains a single Bash file, `Xraysocks-DFauth.sh`. Shared diagnostics, dependency checks, and port-range validation helpers live in that file; no runtime modules need to be installed separately. The CI tests source the functions without executing the interactive entry point.

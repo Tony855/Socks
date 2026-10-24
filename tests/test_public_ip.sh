@@ -3,7 +3,7 @@ set -euo pipefail
 source_script=${1:?script path required}
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-sed '$d' "$source_script" > "$tmp/functions.sh"
+sed '/^if \[\[ "\${BASH_SOURCE\[0\]}" == "\$0" \]\]; then$/,$d' "$source_script" > "$tmp/functions.sh"
 # shellcheck disable=SC1090
 source "$tmp/functions.sh"
 

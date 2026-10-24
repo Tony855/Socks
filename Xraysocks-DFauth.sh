@@ -1,9 +1,38 @@
 #!/usr/bin/env bash
 # XrayL configuration utility
-# Version: 2.0.0
+# Version: 2.1.0
 # Change log: see CHANGELOG.md in repository.
 
-SCRIPT_VERSION="2.0.0"
+SCRIPT_VERSION="2.1.0"
+# -----------------------------------------------------------------------------
+# Shared helpers: diagnostics, dependency checks, and safe entry-point behavior
+# -----------------------------------------------------------------------------
+log_info() { printf '[INFO] %s\n' "$*"; }
+log_warn() { printf '[WARN] %s\n' "$*" >&2; }
+log_error() { printf '[ERROR] %s\n' "$*" >&2; }
+
+require_command() {
+    local command_name="${1:-}"
+    if [[ -z "$command_name" ]] || ! command -v "$command_name" >/dev/null 2>&1; then
+        log_error "缺少必要命令: ${command_name:-<empty>}"
+        return 1
+    fi
+}
+
+require_root() {
+    if (( EUID != 0 )); then
+        log_error "此操作需要 root 权限，请使用 sudo 或 root 账户运行"
+        return 1
+    fi
+}
+
+validate_port_range() {
+    local start="${1:-}" count="${2:-}"
+    [[ "$start" =~ ^[0-9]+$ && "$count" =~ ^[0-9]+$ ]] || return 1
+    (( start >= 1 && start <= 65535 && count >= 1 && count <= 1000 )) || return 1
+    (( start + count - 1 <= 65535 ))
+}
+
 DEFAULT_START_PORT=23049                         # 默认起始端口
 DEFAULT_WS_PATH="/ws"                            # 默认ws路径
 DEFAULT_HTTP_PATH="/http"                        # 默认http路径
@@ -640,14 +669,10 @@ config_xray() {
 
     read -p "起始端口 (默认 $DEFAULT_START_PORT): " START_PORT
     START_PORT=${START_PORT:-$DEFAULT_START_PORT}
-    if ! [[ "$START_PORT" =~ ^[0-9]+$ ]] || (( START_PORT < 1 || START_PORT > 65535 )); then
-        echo "错误：起始端口必须是 1-65535 的整数" >&2
-        return 1
-    fi
     read -r -p "生成端口数量 (默认 2): " PORT_COUNT
     PORT_COUNT=${PORT_COUNT:-2}
-    if ! [[ "$PORT_COUNT" =~ ^[0-9]+$ ]] || (( PORT_COUNT < 1 || PORT_COUNT > 1000 || START_PORT + PORT_COUNT - 1 > 65535 )); then
-        echo "错误：端口数量无效，或端口范围超过 65535" >&2
+    if ! validate_port_range "$START_PORT" "$PORT_COUNT"; then
+        log_error "端口范围无效：起始端口必须为 1-65535，数量为 1-1000，且结束端口不能超过 65535"
         return 1
     fi
     IP_ADDRESSES=()
@@ -1073,4 +1098,6 @@ main() {
     esac
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi
