@@ -1,9 +1,38 @@
 #!/usr/bin/env bash
 # XrayL configuration utility
-# Version: 2.0.0
+# Version: 2.1.0
 # Change log: see CHANGELOG.md in repository.
 
-SCRIPT_VERSION="2.0.0"
+SCRIPT_VERSION="2.1.0"
+# -----------------------------------------------------------------------------
+# Shared helpers: diagnostics, dependency checks, and safe entry-point behavior
+# -----------------------------------------------------------------------------
+log_info() { printf '[INFO] %s\n' "$*"; }
+log_warn() { printf '[WARN] %s\n' "$*" >&2; }
+log_error() { printf '[ERROR] %s\n' "$*" >&2; }
+
+require_command() {
+    local command_name="${1:-}"
+    if [[ -z "$command_name" ]] || ! command -v "$command_name" >/dev/null 2>&1; then
+        log_error "缺少必要命令: ${command_name:-<empty>}"
+        return 1
+    fi
+}
+
+require_root() {
+    if (( EUID != 0 )); then
+        log_error "此操作需要 root 权限，请使用 sudo 或 root 账户运行"
+        return 1
+    fi
+}
+
+validate_port_range() {
+    local start="${1:-}" count="${2:-}"
+    [[ "$start" =~ ^[0-9]+$ && "$count" =~ ^[0-9]+$ ]] || return 1
+    (( start >= 1 && start <= 65535 && count >= 1 && count <= 1000 )) || return 1
+    (( start + count - 1 <= 65535 ))
+}
+
 DEFAULT_START_PORT=23049                         # 默认起始端口
 DEFAULT_WS_PATH="/ws"                            # 默认ws路径
 DEFAULT_HTTP_PATH="/http"                        # 默认http路径
@@ -1073,4 +1102,6 @@ main() {
     esac
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi
