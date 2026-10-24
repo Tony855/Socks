@@ -721,7 +721,7 @@ config_xray() {
                 if [[ $ENABLE_AUTH =~ ^[Yy]$ ]]; then
                     config_content+="auth = \"password\"\n"
                     config_content+="udp = true\n"
-                    config_content+="ip = \"0.0.0.0\"\n"
+                    config_content+="listen = \"0.0.0.0\"\n"
                     config_content+="[[inbounds.settings.accounts]]\n"
                     config_content+="user = \"$PROXY_USER\"\n"
                     config_content+="pass = \"$PROXY_PASS\"\n"
@@ -821,7 +821,7 @@ EOF
     done
 
     # 写入配置文件
-    echo -e "$config_content" >/etc/xrayL/config.toml
+    printf '%b' "$config_content" >/etc/xrayL/config.toml
     if [ $? -ne 0 ]; then
         echo "错误：无法写入配置文件" >&2
         exit 1
