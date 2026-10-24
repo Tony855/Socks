@@ -43,13 +43,15 @@ ALLOWED_TRANSPORTS=http,https
 out="$tmp/out"
 mkdir -p "$out"/json "$out"/clients "$out"/qrcodes "$out"/import
 generate_socks_configs "$out" test
-grep -Fxq 'socks5://:@151.242.11.70:23049' "$out/import/socks_import_test.txt" || fail 'SOCKS endpoint port 23049'
-grep -Fxq 'socks5://:@151.242.11.70:23050' "$out/import/socks_import_test.txt" || fail 'SOCKS endpoint port 23050'
+grep -Fxq 'socks5://151.242.11.70:23049' "$out/import/socks_import_test.txt" || fail 'SOCKS endpoint port 23049'
+grep -Fxq 'socks5://151.242.11.70:23050' "$out/import/socks_import_test.txt" || fail 'SOCKS endpoint port 23050'
 python3 - "$out/json/socks_config_test.json" <<'PYTHON'
 import json,sys
 d=json.load(open(sys.argv[1]))
 assert [s['server'] for s in d['servers']]==['151.242.11.70','151.242.11.70']
 assert [s['port'] for s in d['servers']]==[23049,23050]
+assert d["authentication"]["enabled"] is False
+assert all("username" not in s and "password" not in s for s in d["servers"])
 PYTHON
 pass=$((pass+1))
 generate_vmess_configs "$out" test
@@ -68,6 +70,8 @@ import json,sys
 d=json.load(open(sys.argv[1]))
 assert [s['server'] for s in d['servers']]==['151.242.11.70','151.242.11.70']
 assert [s['port'] for s in d['servers']]==[23049,23050]
+assert d["authentication"]["enabled"] is False
+assert all("username" not in s and "password" not in s for s in d["servers"])
 PYTHON
 pass=$((pass+1))
 
@@ -125,5 +129,28 @@ UUID=not-a-uuid
 if generate_runtime_config vmess 27000 1 "$runtime_config" >/dev/null 2>&1; then fail 'invalid VMess UUID should be rejected'; fi
 pass=$((pass+1))
 UUID=00000000-0000-4000-8000-000000000001
+
+
+# Authenticated export includes credentials consistently and percent-encodes URI userinfo.
+PROXY_USER='u@ser'
+PROXY_PASS='p:a ss'
+generate_socks_configs "$out" auth-test
+grep -Fxq 'socks5://u%40ser:p%3Aa%20ss@151.242.11.70:23049' "$out/import/socks_import_auth-test.txt" || fail 'SOCKS authenticated URI encoding'
+python3 - "$out/json/socks_config_auth-test.json" <<'PYTHON'
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert d["authentication"] == {"enabled":True,"username":"u@ser","password":"p:a ss"}
+assert d["servers"][0]["username"] == "u@ser"
+PYTHON
+pass=$((pass+1))
+generate_http_configs "$out" auth-test
+grep -Fxq 'http://u%40ser:p%3Aa%20ss@151.242.11.70:23049' "$out/import/http_import_auth-test.txt" || fail 'HTTP authenticated URI encoding'
+python3 - "$out/json/http_config_auth-test.json" <<'PYTHON'
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert d["authentication"] == {"enabled":True,"username":"u@ser","password":"p:a ss"}
+assert d["servers"][0]["username"] == "u@ser"
+PYTHON
+pass=$((pass+1))
 
 echo "PASS: $pass public IPv4, exporter, and runtime-config tests"

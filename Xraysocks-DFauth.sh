@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # XrayL configuration utility
-# Version: 2.3.0
+# Version: 2.4.0
 # Change log: see CHANGELOG.md in repository.
 
-SCRIPT_VERSION="2.3.0"
+SCRIPT_VERSION="2.4.0"
 # -----------------------------------------------------------------------------
 # Shared helpers: diagnostics, dependency checks, and safe entry-point behavior
 # -----------------------------------------------------------------------------
@@ -31,6 +31,15 @@ validate_port_range() {
     [[ "$start" =~ ^[0-9]+$ && "$count" =~ ^[0-9]+$ ]] || return 1
     (( start >= 1 && start <= 65535 && count >= 1 && count <= 1000 )) || return 1
     (( start + count - 1 <= 65535 ))
+}
+
+
+xml_escape() {
+    sed -e 's/\&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\&apos;/g"
+}
+
+url_encode() {
+    jq -nr --arg value "${1:-}" '$value | @uri'
 }
 
 DEFAULT_START_PORT=23049                         # 默认起始端口
@@ -300,118 +309,72 @@ generate_config_files() {
 }
 
 generate_socks_configs() {
-    local share_dir=$1
-    local timestamp=$2
-    
-    # JSON格式配置文件
+    local share_dir="$1" timestamp="$2"
     local json_file="$share_dir/json/socks_config_$timestamp.json"
-    
-    # 开始写入JSON文件
-    cat > "$json_file" <<EOF
-{
-    "protocol": "socks5",
-    "timestamp": "$(date -Iseconds)",
-    "authentication": {
-        "enabled": true,
-        "username": "$PROXY_USER",
-        "password": "$PROXY_PASS"
-    },
-    "servers": [
-EOF
-    
-    # 写入服务器列表
+    local proxifier_file="$share_dir/clients/socks_proxifier_$timestamp.ppx"
+    local import_file="$share_dir/import/socks_import_$timestamp.txt"
+    local tmp_servers="$share_dir/json/.socks_servers_$timestamp.jsonl"
+    local auth_enabled=false user_uri="" pass_uri="" xml_user="" xml_pass=""
+    [[ -n "$PROXY_USER" ]] && auth_enabled=true
+    if [[ "$auth_enabled" == true ]]; then
+        user_uri=$(url_encode "$PROXY_USER") || return 1
+        pass_uri=$(url_encode "$PROXY_PASS") || return 1
+        xml_user=$(printf '%s' "$PROXY_USER" | xml_escape)
+        xml_pass=$(printf '%s' "$PROXY_PASS" | xml_escape)
+    fi
+
+    : > "$tmp_servers"
     for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
         local current_port=$((START_PORT + i))
-        local current_ip=$PUBLIC_IPV4
-        
-        # 判断是否需要添加逗号
-        if [ $i -gt 0 ]; then
-            echo "," >> "$json_file"
-        fi
-        
-        cat >> "$json_file" <<EOF
-        {
-            "server": "$current_ip",
-            "port": $current_port,
-            "username": "$PROXY_USER",
-            "password": "$PROXY_PASS",
-            "udp": true
-        }
-EOF
+        jq -cn --arg server "$PUBLIC_IPV4" --argjson port "$current_port" \
+            --arg user "$PROXY_USER" --arg pass "$PROXY_PASS" --argjson auth "$auth_enabled" \
+            '{server:$server,port:$port,udp:true} + (if $auth then {username:$user,password:$pass} else {} end)' \
+            >> "$tmp_servers" || { rm -f "$tmp_servers"; return 1; }
     done
-    
-    # 结束JSON文件
-    cat >> "$json_file" <<EOF
-    ]
-}
-EOF
+    jq -s --arg timestamp "$(date -Iseconds)" --argjson auth "$auth_enabled" \
+        --arg user "$PROXY_USER" --arg pass "$PROXY_PASS" \
+        '{protocol:"socks5",timestamp:$timestamp,
+          authentication:({enabled:$auth} + (if $auth then {username:$user,password:$pass} else {} end)),
+          servers:.}' "$tmp_servers" > "$json_file" || { rm -f "$tmp_servers"; return 1; }
+    rm -f "$tmp_servers"
 
-    # 生成客户端配置文件 - Proxifier
-    local proxifier_file="$share_dir/clients/socks_proxifier_$timestamp.ppx"
-    cat > "$proxifier_file" <<EOF
+    cat > "$proxifier_file" <<'XML'
 <?xml version="1.0" encoding="UTF-8"?>
 <ProxifierProfile version="101" platform="Windows">
-    <Options>
-        <Resolve>1</Resolve>
-        <Mode>5</Mode>
-        <Logging>0</Logging>
-    </Options>
+    <Options><Resolve>1</Resolve><Mode>5</Mode><Logging>0</Logging></Options>
     <ProxyList>
-EOF
-
+XML
     for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
         local current_port=$((START_PORT + i))
-        local current_ip=$PUBLIC_IPV4
-        cat >> "$proxifier_file" <<EOF
-        <Proxy id="$((i + 1))" type="SOCKS5">
-            <Address>$current_ip</Address>
-            <Port>$current_port</Port>
-            <Options>48</Options>
-            <Authentication>
-                <Username>$PROXY_USER</Username>
-                <Password>$PROXY_PASS</Password>
-            </Authentication>
-        </Proxy>
-EOF
+        {
+            printf '        <Proxy id="%s" type="SOCKS5">\n' "$((i + 1))"
+            printf '            <Address>%s</Address>\n            <Port>%s</Port>\n            <Options>48</Options>\n' "$PUBLIC_IPV4" "$current_port"
+            if [[ "$auth_enabled" == true ]]; then
+                printf '            <Authentication><Username>%s</Username><Password>%s</Password></Authentication>\n' "$xml_user" "$xml_pass"
+            fi
+            printf '        </Proxy>\n'
+        } >> "$proxifier_file"
     done
-
-    cat >> "$proxifier_file" <<EOF
+    cat >> "$proxifier_file" <<'XML'
     </ProxyList>
     <RuleList>
-        <Rule enabled="true">
-            <Name>Localhost</Name>
-            <Targets>localhost;127.0.0.1</Targets>
-            <Action>Direct</Action>
-        </Rule>
-        <Rule enabled="true">
-            <Name>Default</Name>
-            <Action>Proxy</Action>
-        </Rule>
+        <Rule enabled="true"><Name>Localhost</Name><Targets>localhost;127.0.0.1</Targets><Action>Direct</Action></Rule>
+        <Rule enabled="true"><Name>Default</Name><Action>Proxy</Action></Rule>
     </RuleList>
 </ProxifierProfile>
-EOF
+XML
 
-    # 生成导入文件 - 用于脚本批量导入
-    local import_file="$share_dir/import/socks_import_$timestamp.txt"
+    : > "$import_file"
     for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
-        local current_port=$((START_PORT + i))
-        local current_ip=$PUBLIC_IPV4
-        echo "socks5://$PROXY_USER:$PROXY_PASS@$current_ip:$current_port" >> "$import_file"
-    done
-
-    # 生成二维码
-    for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
-        local current_port=$((START_PORT + i))
-        local current_ip=$PUBLIC_IPV4
-        local qr_content="socks5://$PROXY_USER:$PROXY_PASS@$current_ip:$current_port"
-        local qr_file="$share_dir/qrcodes/socks_$((i + 1))_$timestamp.png"
-        
-        if command -v qrencode >/dev/null 2>&1; then
-            qrencode -s 6 -l H -o "$qr_file" "$qr_content"
-            echo "二维码已生成: $qr_file"
+        local current_port=$((START_PORT + i)) link
+        if [[ "$auth_enabled" == true ]]; then
+            link="socks5://$user_uri:$pass_uri@$PUBLIC_IPV4:$current_port"
         else
-            echo "提示: 安装 qrencode 可以生成二维码: apt-get install qrencode 或 yum install qrencode"
-            break
+            link="socks5://$PUBLIC_IPV4:$current_port"
+        fi
+        printf '%s\n' "$link" >> "$import_file"
+        if command -v qrencode >/dev/null 2>&1; then
+            qrencode -s 6 -l H -o "$share_dir/qrcodes/socks_$((i + 1))_$timestamp.png" "$link"
         fi
     done
 }
@@ -580,74 +543,43 @@ VMESS
 }
 
 generate_http_configs() {
-    local share_dir=$1
-    local timestamp=$2
-    
-    # JSON格式配置文件
+    local share_dir="$1" timestamp="$2"
     local json_file="$share_dir/json/http_config_$timestamp.json"
-    
-    # 开始写入JSON文件
-    cat > "$json_file" <<EOF
-{
-    "protocol": "http",
-    "timestamp": "$(date -Iseconds)",
-    "http_path": "$HTTP_PATH",
-    "authentication": {
-        "enabled": true,
-        "username": "$PROXY_USER",
-        "password": "$PROXY_PASS"
-    },
-    "servers": [
-EOF
-    
-    # 写入服务器列表
-    for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
-        local current_port=$((START_PORT + i))
-        local current_ip=$PUBLIC_IPV4
-        
-        # 判断是否需要添加逗号
-        if [ $i -gt 0 ]; then
-            echo "," >> "$json_file"
-        fi
-        
-        cat >> "$json_file" <<EOF
-        {
-            "server": "$current_ip",
-            "port": $current_port,
-            "username": "$PROXY_USER",
-            "password": "$PROXY_PASS",
-            "path": "$HTTP_PATH"
-        }
-EOF
-    done
-    
-    # 结束JSON文件
-    cat >> "$json_file" <<EOF
-    ]
-}
-EOF
-
-    # 生成导入文件
     local import_file="$share_dir/import/http_import_$timestamp.txt"
-    for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
-        local current_port=$((START_PORT + i))
-        local current_ip=$PUBLIC_IPV4
-        echo "http://$PROXY_USER:$PROXY_PASS@$current_ip:$current_port" >> "$import_file"
-    done
+    local tmp_servers="$share_dir/json/.http_servers_$timestamp.jsonl"
+    local auth_enabled=false user_uri="" pass_uri=""
+    [[ -n "$PROXY_USER" ]] && auth_enabled=true
+    if [[ "$auth_enabled" == true ]]; then
+        user_uri=$(url_encode "$PROXY_USER") || return 1
+        pass_uri=$(url_encode "$PROXY_PASS") || return 1
+    fi
 
-    # 生成二维码
+    : > "$tmp_servers"
     for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
         local current_port=$((START_PORT + i))
-        local current_ip=$PUBLIC_IPV4
-        local qr_content="http://$PROXY_USER:$PROXY_PASS@$current_ip:$current_port"
-        local qr_file="$share_dir/qrcodes/http_$((i + 1))_$timestamp.png"
-        
-        if command -v qrencode >/dev/null 2>&1; then
-            qrencode -s 6 -l H -o "$qr_file" "$qr_content"
-            echo "二维码已生成: $qr_file"
+        jq -cn --arg server "$PUBLIC_IPV4" --argjson port "$current_port" \
+            --arg user "$PROXY_USER" --arg pass "$PROXY_PASS" --arg path "$HTTP_PATH" --argjson auth "$auth_enabled" \
+            '{server:$server,port:$port,path:$path} + (if $auth then {username:$user,password:$pass} else {} end)' \
+            >> "$tmp_servers" || { rm -f "$tmp_servers"; return 1; }
+    done
+    jq -s --arg timestamp "$(date -Iseconds)" --arg path "$HTTP_PATH" --argjson auth "$auth_enabled" \
+        --arg user "$PROXY_USER" --arg pass "$PROXY_PASS" \
+        '{protocol:"http",timestamp:$timestamp,http_path:$path,
+          authentication:({enabled:$auth} + (if $auth then {username:$user,password:$pass} else {} end)),
+          servers:.}' "$tmp_servers" > "$json_file" || { rm -f "$tmp_servers"; return 1; }
+    rm -f "$tmp_servers"
+
+    : > "$import_file"
+    for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
+        local current_port=$((START_PORT + i)) link
+        if [[ "$auth_enabled" == true ]]; then
+            link="http://$user_uri:$pass_uri@$PUBLIC_IPV4:$current_port"
         else
-            echo "提示: 安装 qrencode 可以生成二维码: apt-get install qrencode 或 yum install qrencode"
-            break
+            link="http://$PUBLIC_IPV4:$current_port"
+        fi
+        printf '%s\n' "$link" >> "$import_file"
+        if command -v qrencode >/dev/null 2>&1; then
+            qrencode -s 6 -l H -o "$share_dir/qrcodes/http_$((i + 1))_$timestamp.png" "$link"
         fi
     done
 }
