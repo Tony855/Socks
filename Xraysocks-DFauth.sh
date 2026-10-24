@@ -900,6 +900,7 @@ EOF
             return 1
         fi
     fi
+    chown "nobody:$(detect_group)" "$staged_config" || { rm -f "$staged_config"; log_error "无法设置配置文件所有者"; return 1; }
     chmod 640 "$staged_config"
     if [[ -f "$runtime_config" ]]; then
         cp -a "$runtime_config" "${runtime_config}.bak.$(date +%Y%m%d_%H%M%S)" || {
@@ -909,6 +910,23 @@ EOF
         }
     fi
     mv -f "$staged_config" "$runtime_config" || return 1
+
+    # Refresh the service unit so upgrades from the legacy TOML path use JSON.
+    cat > /etc/systemd/system/xrayL.service <<'UNIT'
+[Unit]
+Description=XrayL Service
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/xrayL run -config /etc/xrayL/config.json
+Restart=on-failure
+User=nobody
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    systemctl daemon-reload || return 1
 
     # Restart the service only after the staged configuration is valid.
     systemctl restart xrayL.service
