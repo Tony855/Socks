@@ -70,4 +70,37 @@ assert [s['server'] for s in d['servers']]==['151.242.11.70','151.242.11.70']
 assert [s['port'] for s in d['servers']]==[23049,23050]
 PYTHON
 pass=$((pass+1))
-echo "PASS: $pass public IPv4 and exporter tests"
+
+# Verify the actual daemon configuration is valid JSON and has the expected inbounds.
+runtime_config="$tmp/runtime-config.json"
+generate_runtime_config socks 23049 2 "$runtime_config" || fail 'generate SOCKS runtime JSON'
+python3 - "$runtime_config" <<'PYTHON'
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert len(d["inbounds"]) == 2
+assert [x["port"] for x in d["inbounds"]] == [23049,23050]
+assert all(x["protocol"] == "socks" and x["listen"] == "0.0.0.0" for x in d["inbounds"])
+assert d["outbounds"][0]["protocol"] == "freedom"
+PYTHON
+pass=$((pass+1))
+generate_runtime_config vmess 25000 1 "$runtime_config" || fail 'generate VMess runtime JSON'
+python3 - "$runtime_config" <<'PYTHON'
+import json,sys
+d=json.load(open(sys.argv[1]))
+i=d["inbounds"][0]
+assert i["protocol"] == "vmess" and i["port"] == 25000
+assert i["settings"]["clients"][0]["id"] == "00000000-0000-4000-8000-000000000001"
+assert i["streamSettings"]["network"] == "ws"
+assert i["streamSettings"]["wsSettings"]["path"] == "/ws"
+PYTHON
+pass=$((pass+1))
+generate_runtime_config http 26000 1 "$runtime_config" || fail 'generate HTTP runtime JSON'
+python3 - "$runtime_config" <<'PYTHON'
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert d["inbounds"][0]["protocol"] == "http"
+assert d["inbounds"][0]["settings"]["allowTransparent"] is False
+PYTHON
+pass=$((pass+1))
+
+echo "PASS: $pass public IPv4, exporter, and runtime-config tests"

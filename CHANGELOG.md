@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.0 - 2026-10-24
+- Replace invalid TOML-like daemon configuration with generated Xray JSON for SOCKS, VMess/WebSocket, and HTTP inbounds.
+- Validate staged configuration with the Xray binary when available, back up the prior JSON config, and update the systemd unit to the JSON path.
+- Restrict runtime config file permissions while keeping it readable by the `nobody` service account.
+- Expand CI tests to parse and assert the generated runtime configuration for all supported protocols.
+
 ## 2.1.0 - 2026-10-24
 - Keep runtime implementation in one Bash file while adding shared diagnostic, dependency, and port-range validation helpers.
 - Guard the interactive entry point so tests can source the script without running installation or prompting.

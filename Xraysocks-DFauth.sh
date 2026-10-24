@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # XrayL configuration utility
-# Version: 2.1.0
+# Version: 2.2.0
 # Change log: see CHANGELOG.md in repository.
 
-SCRIPT_VERSION="2.1.0"
+SCRIPT_VERSION="2.2.0"
 # -----------------------------------------------------------------------------
 # Shared helpers: diagnostics, dependency checks, and safe entry-point behavior
 # -----------------------------------------------------------------------------
@@ -200,7 +200,7 @@ Description=XrayL Service
 After=network.target
 
 [Service]
-ExecStart=/usr/local/bin/xrayL -c /etc/xrayL/config.toml
+ExecStart=/usr/local/bin/xrayL run -config /etc/xrayL/config.json
 Restart=on-failure
 User=nobody
 RestartSec=3
@@ -652,16 +652,82 @@ EOF
     done
 }
 
+
+# Build valid Xray JSON. Xray's native configuration format is JSON, not TOML.
+generate_runtime_config() {
+    local config_type="$1" start_port="$2" port_count="$3" output_file="$4"
+    local temp_dir inbound_file port_index port tag
+    temp_dir=$(mktemp -d) || return 1
+
+    for ((port_index = 0; port_index < port_count; port_index++)); do
+        port=$((start_port + port_index))
+        tag="in-$port"
+        inbound_file="$temp_dir/inbound_$port_index.json"
+        if ! jq -n \
+            --arg protocol "$config_type" \
+            --arg tag "$tag" \
+            --arg user "${PROXY_USER:-}" \
+            --arg password "${PROXY_PASS:-}" \
+            --arg uuid "${UUID:-}" \
+            --arg ws_path "${WS_PATH:-/ws}" \
+            --argjson port "$port" '
+            {
+              listen: "0.0.0.0",
+              port: $port,
+              protocol: $protocol,
+              tag: $tag,
+              settings: (if $protocol == "socks" then
+                  (if $user != "" then
+                    {auth:"password", accounts:[{user:$user, pass:$password}], udp:true, ip:"0.0.0.0"}
+                   else {auth:"noauth", udp:true, ip:"0.0.0.0"} end)
+                elif $protocol == "vmess" then
+                  {clients:[{id:$uuid, alterId:0}]}
+                else
+                  (if $user != "" then
+                    {accounts:[{user:$user, pass:$password}], allowTransparent:false, userLevel:0}
+                   else {allowTransparent:false, userLevel:0} end)
+                end)
+            } + (if $protocol == "vmess" then
+                  {streamSettings:{network:"ws", wsSettings:{path:$ws_path}}}
+                else {} end)
+        ' > "$inbound_file"; then
+            rm -rf "$temp_dir"
+            log_error "无法生成 Xray inbound JSON（端口 $port）"
+            return 1
+        fi
+    done
+
+    if ! jq -s '
+        . as $all
+        | {
+            log: {
+              loglevel: "warning",
+              access: "/var/log/xrayL/access.log",
+              error: "/var/log/xrayL/error.log"
+            },
+            inbounds: $all,
+            outbounds: [{protocol:"freedom", tag:"direct"}],
+            routing: {
+              rules: [{
+                type:"field",
+                inboundTag: [$all[].tag],
+                outboundTag:"direct"
+              }]
+            }
+          }
+    ' "$temp_dir"/inbound_*.json > "$output_file"; then
+        rm -rf "$temp_dir"
+        log_error "无法生成 Xray JSON 配置"
+        return 1
+    fi
+    rm -rf "$temp_dir"
+    jq -e '.inbounds | length > 0' "$output_file" >/dev/null
+}
+
 config_xray() {
     config_type=$1
     mkdir -p /etc/xrayL
     
-    # 日志配置（JSON格式）
-    config_content="[log]\n"
-    config_content+="loglevel = \"info\"\n"
-    config_content+="access = \"/var/log/xrayL/access.log\"\n"
-    config_content+="format = \"json\"\n\n"
-
     if [ "$config_type" != "socks" ] && [ "$config_type" != "vmess" ] && [ "$config_type" != "http" ]; then
         echo "类型错误！支持的类型: socks, vmess, http"
         exit 1
@@ -735,55 +801,6 @@ config_xray() {
         CURRENT_PORT=$((START_PORT + i))
         CURRENT_IP=$PUBLIC_IPV4
         
-        config_content+="[[inbounds]]\n"
-        config_content+="port = $CURRENT_PORT\n"
-        config_content+="protocol = \"$config_type\"\n"
-        config_content+="tag = \"tag_$((i + 1))\"\n"
-        config_content+="[inbounds.settings]\n"
-        
-        case $config_type in
-            "socks")
-                if [[ $ENABLE_AUTH =~ ^[Yy]$ ]]; then
-                    config_content+="auth = \"password\"\n"
-                    config_content+="udp = true\n"
-                    config_content+="listen = \"0.0.0.0\"\n"
-                    config_content+="[[inbounds.settings.accounts]]\n"
-                    config_content+="user = \"$PROXY_USER\"\n"
-                    config_content+="pass = \"$PROXY_PASS\"\n"
-                else
-                    config_content+="auth = \"noauth\"\n"
-                    config_content+="udp = true\n"
-                    config_content+="ip = \"0.0.0.0\"\n"
-                fi
-                ;;
-            "vmess")
-                config_content+="[[inbounds.settings.clients]]\n"
-                config_content+="id = \"$UUID\"\n"
-                config_content+="[inbounds.streamSettings]\n"
-                config_content+="network = \"ws\"\n"
-                config_content+="[inbounds.streamSettings.wsSettings]\n"
-                config_content+="path = \"$WS_PATH\"\n\n"
-                ;;
-            "http")
-                if [[ $ENABLE_AUTH =~ ^[Yy]$ ]]; then
-                    config_content+="[[inbounds.settings.accounts]]\n"
-                    config_content+="username = \"$PROXY_USER\"\n"
-                    config_content+="password = \"$PROXY_PASS\"\n"
-                fi
-                config_content+="allowTransparent = false\n"
-                config_content+="userLevel = 0\n"
-                ;;
-        esac
-
-        config_content+="[[outbounds]]\n"
-        config_content+="protocol = \"freedom\"\n"
-        config_content+="tag = \"tag_$((i + 1))\"\n\n"
-
-        config_content+="[[routing.rules]]\n"
-        config_content+="type = \"field\"\n"
-        config_content+="inboundTag = \"tag_$((i + 1))\"\n"
-        config_content+="outboundTag = \"tag_$((i + 1))\"\n\n"
-
         # 生成分享链接信息
         echo "=== 配置 $((i + 1)) ===" >> $SHARE_FILE
         echo "服务器: $CURRENT_IP" >> $SHARE_FILE
@@ -845,14 +862,56 @@ EOF
         echo "" >> $SHARE_FILE
     done
 
-    # 写入配置文件
-    printf '%b' "$config_content" >/etc/xrayL/config.toml
-    if [ $? -ne 0 ]; then
-        echo "错误：无法写入配置文件" >&2
-        exit 1
+    # Stage and validate the new JSON before replacing the active config.
+    local runtime_config="/etc/xrayL/config.json"
+    local staged_config
+    staged_config=$(mktemp /etc/xrayL/config.json.XXXXXX) || return 1
+    if ! generate_runtime_config "$config_type" "$START_PORT" "${#IP_ADDRESSES[@]}" "$staged_config"; then
+        rm -f "$staged_config"
+        return 1
     fi
+    if [[ -x /usr/local/bin/xrayL ]]; then
+        if ! /usr/local/bin/xrayL run -test -config "$staged_config"; then
+            log_error "Xray 配置校验失败，旧配置保持不变"
+            rm -f "$staged_config"
+            return 1
+        fi
+    elif command -v xray >/dev/null 2>&1; then
+        if ! xray run -test -config "$staged_config"; then
+            log_error "Xray 配置校验失败，旧配置保持不变"
+            rm -f "$staged_config"
+            return 1
+        fi
+    fi
+    chown "nobody:$(detect_group)" "$staged_config" || { rm -f "$staged_config"; log_error "无法设置配置文件所有者"; return 1; }
+    chmod 640 "$staged_config"
+    if [[ -f "$runtime_config" ]]; then
+        cp -a "$runtime_config" "${runtime_config}.bak.$(date +%Y%m%d_%H%M%S)" || {
+            rm -f "$staged_config"
+            log_error "备份旧配置失败，取消更新"
+            return 1
+        }
+    fi
+    mv -f "$staged_config" "$runtime_config" || return 1
 
-    # 重启服务
+    # Refresh the service unit so upgrades from the legacy TOML path use JSON.
+    cat > /etc/systemd/system/xrayL.service <<'UNIT'
+[Unit]
+Description=XrayL Service
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/xrayL run -config /etc/xrayL/config.json
+Restart=on-failure
+User=nobody
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    systemctl daemon-reload || return 1
+
+    # Restart the service only after the staged configuration is valid.
     systemctl restart xrayL.service
     if systemctl is-active --quiet xrayL.service; then
         echo -e "\033[32mXray服务启动成功\033[0m"
