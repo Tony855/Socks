@@ -25,12 +25,12 @@ assert_nonpublic 203.0.113.10
 assert_nonpublic 224.0.0.1
 assert_nonpublic 256.1.1.1
 assert_nonpublic not-an-ip
+assert_nonpublic 192.88.99.1
 [[ "$(PUBLIC_IPV4_OVERRIDE=151.242.11.70 detect_public_ipv4)" == "151.242.11.70" ]] || fail 'override public address'
 pass=$((pass+1))
 if PUBLIC_IPV4_OVERRIDE=192.168.1.1 detect_public_ipv4 >/dev/null 2>&1; then fail 'private override should be rejected'; fi
 pass=$((pass+1))
 
-# Exercise real exporters using two ports and a fixed public IPv4.
 PUBLIC_IPV4=151.242.11.70
 IP_ADDRESSES=(0.0.0.0 0.0.0.0)
 START_PORT=23049
@@ -52,7 +52,6 @@ assert [s['server'] for s in d['servers']]==['151.242.11.70','151.242.11.70']
 assert [s['port'] for s in d['servers']]==[23049,23050]
 PYTHON
 pass=$((pass+1))
-
 generate_vmess_configs "$out" test
 python3 - "$out/json/vmess_config_test.json" <<'PYTHON'
 import json,sys,base64
@@ -63,7 +62,6 @@ for s in d['servers']:
  assert j['add']=='151.242.11.70'
 PYTHON
 pass=$((pass+1))
-
 generate_http_configs "$out" test
 python3 - "$out/json/http_config_test.json" <<'PYTHON'
 import json,sys
