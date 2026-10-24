@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.4.0 - 2026-10-24
+- Align SOCKS5 and HTTP export metadata with the selected authentication mode; anonymous exports no longer contain empty credentials.
+- Generate export JSON with jq to safely encode special characters, percent-encode URI userinfo, and escape Proxifier XML credentials.
+- Add tests for anonymous/authenticated export consistency and URI encoding.
+
 ## 2.3.0 - 2026-10-24
 - Add defensive validation for runtime protocol, port ranges, jq dependency, and VMess UUID format.
 - Roll back the active JSON configuration if systemd reload or service restart fails, and attempt recovery using the previous configuration.
