@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.3.0 - 2026-10-24
+- Add defensive validation for runtime protocol, port ranges, jq dependency, and VMess UUID format.
+- Roll back the active JSON configuration if systemd reload or service restart fails, and attempt recovery using the previous configuration.
+- Extend tests for authenticated JSON escaping and invalid runtime input rejection.
+
 ## 2.2.0 - 2026-10-24
 - Replace invalid TOML-like daemon configuration with generated Xray JSON for SOCKS, VMess/WebSocket, and HTTP inbounds.
 - Validate staged configuration with the Xray binary when available, back up the prior JSON config, and update the systemd unit to the JSON path.
