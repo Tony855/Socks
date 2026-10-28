@@ -35,5 +35,7 @@ jobs:
           grep -Fq 'chmod 0640 "$LOG_DIR/access.log" "$LOG_DIR/error.log"' XrayL.sh
           ! grep -Fq 'config.toml' XrayL.sh
           ! grep -Fq 'hostname -I' XrayL.sh
+          ! grep -Fq 'rm -rf /var/log/xrayL' Xraysocks-DFauth.sh
+          grep -Fq 'touch /var/log/xrayL/access.log /var/log/xrayL/error.log' Xraysocks-DFauth.sh
       - name: Public IPv4 and exporter tests
         run: bash tests/test_public_ip.sh Xraysocks-DFauth.sh
