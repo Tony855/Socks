@@ -22,6 +22,7 @@ cat > "$tmp/old.json" <<'JSON'
 }
 JSON
 
+PUBLIC_IPV4=151.242.11.70
 PROXY_USER='socks test'
 PROXY_PASS='p@ss:/?#'
 generate_runtime_config socks 21080 1 "$tmp/generated.json" || fail 'generate authenticated SOCKS5 config'
@@ -31,6 +32,7 @@ jq -e '
   ([.inbounds[] | select(.protocol=="vmess") | .port] | sort == [22080,22081]) and
   ([.inbounds[] | select(.protocol=="socks") | .port] == [21080]) and
   ([.inbounds[] | select(.protocol=="socks") | .settings.auth] == ["password"]) and
+  ([.inbounds[] | select(.protocol=="socks") | .settings.ip] == ["151.242.11.70"]) and
   ([.inbounds[] | select(.protocol=="socks") | .settings.accounts[0].user] == ["socks test"]) and
   ([.inbounds[] | select(.protocol=="socks") | .settings.accounts[0].pass] == ["p@ss:/?#"]) and
   ([.routing.rules[] | select(.inboundTag==["in-22080","in-22081"])] | length == 1) and
@@ -46,7 +48,7 @@ cat > "$tmp/old-with-socks.json" <<'JSON'
     {"listen":"0.0.0.0","port":22080,"protocol":"vmess","tag":"in-22080","settings":{"clients":[{"id":"11111111-1111-4111-8111-111111111111","alterId":0}]}}
   ],
   "outbounds":[{"protocol":"freedom","tag":"direct"},{"protocol":"blackhole","tag":"blocked"}],
-  "routing":{"rules":[{"type":"field","inboundTag":["in-21080"],"outboundTag":"blocked"}]}
+  "routing":{"rules":[{"type":"field","inboundTag":["in-21080"],"outboundTag":"blocked"},{"type":"field","outboundTag":"blocked"}]}
 }
 JSON
 merge_runtime_config "$tmp/old-with-socks.json" "$tmp/generated.json" "$tmp/replaced.json" || fail 'replace same-port inbound'
@@ -55,7 +57,9 @@ jq -e '
   ([.inbounds[] | select(.port==21080) | .tag] == ["in-21080"]) and
   ([.inbounds[] | select(.port==22080 and .protocol=="vmess")] | length == 1) and
   ([.routing.rules[] | select(.inboundTag==["in-21080"] and .outboundTag=="blocked")] | length == 0) and
-  ([.routing.rules[] | select(.inboundTag==["in-21080"] and .outboundTag=="direct")] | length == 1)
+  ([.routing.rules[] | select(.inboundTag==["in-21080"] and .outboundTag=="direct")] | length == 1) and
+  (.routing.rules[0].inboundTag == ["in-21080"] and .routing.rules[0].outboundTag == "direct") and
+  (.routing.rules[1].outboundTag == "blocked")
 ' "$tmp/replaced.json" >/dev/null || fail 'same-port replacement retained a stale route or lost inbounds'
 pass=$((pass+1))
 
