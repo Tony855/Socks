@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # XrayL configuration utility
-# Version: 2.4.2
+# Version: 2.4.3
 # Change log: see CHANGELOG.md in repository.
 
-SCRIPT_VERSION="2.4.2"
+SCRIPT_VERSION="2.4.3"
 # -----------------------------------------------------------------------------
 # Shared helpers: diagnostics, dependency checks, and safe entry-point behavior
 # -----------------------------------------------------------------------------
@@ -142,22 +142,21 @@ detect_group() {
 install_xray() {
     echo "安装最新版 Xray..."
     
-    # 清理旧目录
-    sudo rm -rf /var/log/xrayL
-    
-    # 创建日志目录
-    if ! mkdir -p /var/log/xrayL; then
-        echo "错误：无法创建日志目录" >&2
-        exit 1
+    # Preserve existing logs; only create missing paths and repair required permissions.
+    TARGET_GROUP=$(id -gn nobody 2>/dev/null || detect_group)
+    if ! install -d -o nobody -g "$TARGET_GROUP" -m 0750 /var/log/xrayL; then
+        echo "错误：无法创建或设置日志目录权限" >&2
+        return 1
     fi
-    
-    TARGET_GROUP=$(detect_group)
-    
-    if ! chown -R nobody:$TARGET_GROUP /var/log/xrayL; then
-        echo "错误：权限设置失败，请手动检查系统组配置" >&2
-        exit 1
+    if ! touch /var/log/xrayL/access.log /var/log/xrayL/error.log; then
+        echo "错误：无法创建 XrayL 日志文件" >&2
+        return 1
     fi
-    chmod 750 /var/log/xrayL
+    if ! chown nobody:"$TARGET_GROUP" /var/log/xrayL/access.log /var/log/xrayL/error.log ||
+       ! chmod 0640 /var/log/xrayL/access.log /var/log/xrayL/error.log; then
+        echo "错误：日志文件权限设置失败，请检查系统账户和目录权限" >&2
+        return 1
+    fi
     
     # 安装依赖
     if command -v apt-get >/dev/null 2>&1; then
