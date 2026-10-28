@@ -728,7 +728,8 @@ merge_runtime_config() {
           (.inboundTag = ([.inboundTag[] | select(. as $tag | ($replaced_tags | index($tag)) == null)])
            | if (.inboundTag | length) > 0 then . else empty end)
         else . end
-      )) as $old_rules |\n      ([{type:"field", inboundTag:($new.inbounds | map(.tag)), outboundTag:"direct"}] + $old_rules) as $rules |
+      )) as $old_rules |
+      ([{type:"field", inboundTag:($new.inbounds | map(.tag)), outboundTag:"direct"}] + $old_rules) as $rules |
       {
         log: ($new.log // $old.log // {loglevel:"warning"}),
         inbounds: $all_inbounds,
