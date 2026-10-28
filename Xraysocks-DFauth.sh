@@ -744,8 +744,8 @@ config_xray() {
 
     read -p "起始端口 (默认 $DEFAULT_START_PORT): " START_PORT
     START_PORT=${START_PORT:-$DEFAULT_START_PORT}
-    read -r -p "生成端口数量 (默认 2): " PORT_COUNT
-    PORT_COUNT=${PORT_COUNT:-2}
+    read -r -p "生成端口数量 (默认 1): " PORT_COUNT
+    PORT_COUNT=${PORT_COUNT:-1}
     if ! validate_port_range "$START_PORT" "$PORT_COUNT"; then
         log_error "端口范围无效：起始端口必须为 1-65535，数量为 1-1000，且结束端口不能超过 65535"
         return 1
@@ -756,7 +756,7 @@ config_xray() {
 
     # 认证开关
     if [ "$config_type" == "socks" ] || [ "$config_type" == "http" ]; then
-        read -p "启用认证? (y/N): " ENABLE_AUTH
+        read -p "启用认证? (Y/n): " ENABLE_AUTH
         ENABLE_AUTH=${ENABLE_AUTH:-y}
         
         if [[ $ENABLE_AUTH =~ ^[Yy]$ ]]; then
