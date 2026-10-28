@@ -120,6 +120,42 @@ PYTHON
 pass=$((pass+1))
 
 
+
+# Regression tests for merging new inbounds without dropping unrelated listeners.
+cat > "$tmp/previous-config.json" <<'JSON'
+{
+  "log":{"loglevel":"warning"},
+  "inbounds":[
+    {"listen":"0.0.0.0","port":22080,"protocol":"vmess","tag":"in-22080","settings":{"clients":[{"id":"00000000-0000-4000-8000-000000000001","alterId":0}]},"streamSettings":{"network":"ws","wsSettings":{"path":"/ws"}}},
+    {"listen":"0.0.0.0","port":22081,"protocol":"vmess","tag":"in-22081","settings":{"clients":[{"id":"00000000-0000-4000-8000-000000000002","alterId":0}]},"streamSettings":{"network":"ws","wsSettings":{"path":"/ws"}}}
+  ],
+  "outbounds":[{"protocol":"freedom","tag":"direct"}],
+  "routing":{"rules":[{"type":"field","inboundTag":["in-22080","in-22081"],"outboundTag":"direct"}]}
+}
+JSON
+generate_runtime_config socks 21080 1 "$tmp/generated-socks.json" || fail 'generate SOCKS config for merge'
+merge_runtime_config "$tmp/previous-config.json" "$tmp/generated-socks.json" "$tmp/merged-config.json" || fail 'merge additive SOCKS config'
+python3 - "$tmp/merged-config.json" <<'PYTHON'
+import json,sys
+d=json.load(open(sys.argv[1]))
+assert {(i['protocol'],i['port']) for i in d['inbounds']} == {('vmess',22080),('vmess',22081),('socks',21080)}
+assert d['outbounds'][0] == {'protocol':'freedom','tag':'direct'}
+rules=d['routing']['rules']
+assert any(r.get('inboundTag') == ['in-21080'] and r.get('outboundTag') == 'direct' for r in rules)
+assert any(r.get('inboundTag') == ['in-22080','in-22081'] for r in rules)
+PYTHON
+pass=$((pass+1))
+# Reconfiguring an already-used port replaces only that port's inbound.
+generate_runtime_config socks 22080 1 "$tmp/replacement-socks.json" || fail 'generate replacement SOCKS config'
+merge_runtime_config "$tmp/previous-config.json" "$tmp/replacement-socks.json" "$tmp/replaced-config.json" || fail 'merge replacement SOCKS config'
+python3 - "$tmp/replaced-config.json" <<'PYTHON'
+import json,sys
+d=json.load(open(sys.argv[1]))
+ports={(i['protocol'],i['port']) for i in d['inbounds']}
+assert ports == {('socks',22080),('vmess',22081)}, ports
+PYTHON
+pass=$((pass+1))
+
 # Authentication settings must be encoded as JSON values, not interpolated into syntax.
 PROXY_USER='user"quoted'
 PROXY_PASS='pass\word'
