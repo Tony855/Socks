@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.4.2 - 2026-10-28
+- Fix XrayL service startup by generating Xray-compatible JSON at /etc/xrayL/config.json and using the matching `run -config` systemd command.
+- Create access/error logs with ownership and permissions readable/writable by the `nobody` service account, preventing logger permission failures.
+- Validate the generated configuration before restarting; report service failure with recent journal logs.
+- Stop treating every address from `hostname -I` as a public endpoint; bind listeners to `0.0.0.0` and let the client use the provider's actual public IPv4.
+- Add safer port/count validation, generated SOCKS passwords when omitted, and CI checks for XrayL syntax, version, JSON config path, and log permissions.
+
 ## 2.4.1 - 2026-10-28
 - Keep staged runtime configuration filenames ending in `.json` so current Xray versions can identify the JSON format during `run -test`.
 - Add a regression test for the staged configuration filename.
@@ -24,7 +31,6 @@
 - Keep runtime implementation in one Bash file while adding shared diagnostic, dependency, and port-range validation helpers.
 - Guard the interactive entry point so tests can source the script without running installation or prompting.
 - Update CI to run on refactor branches and align the repository version metadata.
-
 
 ## 2.0.0 - 2026-10-24
 - Separate the client-facing server address from local interface/listener addresses.

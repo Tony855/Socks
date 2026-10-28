@@ -12,16 +12,28 @@ permissions:
 
 jobs:
   shell-tests:
-    name: Bash syntax and public IPv4 tests
+    name: Bash syntax, versions, and config safety checks
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
       - name: Check Bash syntax
-        run: bash -n Xraysocks-DFauth.sh
+        run: |
+          bash -n Xraysocks-DFauth.sh
+          bash -n XrayL.sh
       - name: Check version consistency
         shell: bash
         run: |
           test "$(cat VERSION)" = "$(bash Xraysocks-DFauth.sh --version)"
+          test "$(cat VERSION)" = "$(bash XrayL.sh --version)"
+      - name: Check XrayL service/config invariants
+        shell: bash
+        run: |
+          grep -Fq 'ExecStart=/usr/local/bin/xrayL run -config /etc/xrayL/config.json' XrayL.sh
+          grep -Fq 'CONFIG_FILE="${CONFIG_DIR}/config.json"' XrayL.sh
+          grep -Fq 'chown nobody:nogroup "$LOG_DIR/access.log" "$LOG_DIR/error.log"' XrayL.sh
+          grep -Fq 'chmod 0640 "$LOG_DIR/access.log" "$LOG_DIR/error.log"' XrayL.sh
+          ! grep -Fq 'config.toml' XrayL.sh
+          ! grep -Fq 'hostname -I' XrayL.sh
       - name: Public IPv4 and exporter tests
         run: bash tests/test_public_ip.sh Xraysocks-DFauth.sh
