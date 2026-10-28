@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # XrayL configuration utility
-# Version: 2.4.3
+# Version: 2.5.0
 # Change log: see CHANGELOG.md in repository.
 
 SCRIPT_VERSION="2.5.0"
