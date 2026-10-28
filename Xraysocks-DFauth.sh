@@ -3,7 +3,7 @@
 # Version: 2.4.3
 # Change log: see CHANGELOG.md in repository.
 
-SCRIPT_VERSION="2.4.3"
+SCRIPT_VERSION="2.5.0"
 # -----------------------------------------------------------------------------
 # Shared helpers: diagnostics, dependency checks, and safe entry-point behavior
 # -----------------------------------------------------------------------------
@@ -42,7 +42,7 @@ url_encode() {
     jq -nr --arg value "${1:-}" '$value | @uri'
 }
 
-DEFAULT_START_PORT=23049                         # 默认起始端口
+DEFAULT_START_PORT=21080                         # 默认 SOCKS5 起始端口
 DEFAULT_WS_PATH="/ws"                            # 默认ws路径
 DEFAULT_HTTP_PATH="/http"                        # 默认http路径
 DEFAULT_UUID=$(cat /proc/sys/kernel/random/uuid) # 默认随机UUID
@@ -670,6 +670,69 @@ generate_runtime_config() {
     jq -e '.inbounds | length > 0' "$output_file" >/dev/null
 }
 
+# Check selected ports before touching the active configuration. Existing xrayL
+# listeners are allowed because same-port inbounds are replaced during the merge.
+check_port_conflicts() {
+    local start="${1:-}" count="${2:-}" i port line local_addr
+    validate_port_range "$start" "$count" || return 1
+    if ! command -v ss >/dev/null 2>&1; then
+        log_warn "未找到 ss，跳过预检；Xray 启动失败时仍会自动回滚配置"
+        return 0
+    fi
+    for ((i=0; i<count; i++)); do
+        port=$((start+i))
+        while IFS= read -r line; do
+            [[ -n "$line" ]] || continue
+            local_addr=$(awk '{print $5}' <<< "$line")
+            [[ "$local_addr" == *":$port" ]] || continue
+            if [[ "$line" != *'"xrayL"'* && "$line" != *'"xray"'* ]]; then
+                log_error "端口 $port 已被其他进程占用：$line"
+                return 1
+            fi
+        done < <(ss -H -lntup 2>/dev/null || true)
+    done
+}
+
+# Merge generated inbounds into the previous config. Inbounds on the newly
+# selected ports are replaced; all unrelated VMess/SOCKS/HTTP inbounds remain.
+# Existing outbound/routing configuration is retained and new inbounds route direct.
+merge_runtime_config() {
+    local previous_config="${1:-}" generated_config="${2:-}" output_config="${3:-}"
+    [[ -s "$previous_config" && -s "$generated_config" && -n "$output_config" ]] || {
+        log_error "合并配置参数无效或输入文件为空"
+        return 1
+    }
+    require_command jq || return 1
+    jq -e -s '
+      length == 2 and
+      (.[0] | (.inbounds | type == "array") and (.outbounds | type == "array")) and
+      (.[1] | (.inbounds | type == "array") and (.outbounds | type == "array"))
+    ' "$previous_config" "$generated_config" >/dev/null || {
+        log_error "旧配置或新配置不是有效的 Xray JSON，拒绝覆盖"
+        return 1
+    }
+    jq -s '
+      .[0] as $old | .[1] as $new |
+      ($new.inbounds | map(.port)) as $new_ports |
+      (($old.inbounds // []) | map(select((.port as $p | ($new_ports | index($p)) == null)))) as $kept |
+      ($kept + ($new.inbounds // [])) as $all_inbounds |
+      ($old.outbounds // $new.outbounds // []) as $old_outbounds |
+      (if any($old_outbounds[]?; .tag == "direct") then $old_outbounds
+       else $old_outbounds + [{protocol:"freedom",tag:"direct"}] end) as $outbounds |
+      (($old.routing.rules // []) + [{type:"field", inboundTag:($new.inbounds | map(.tag)), outboundTag:"direct"}]) as $rules |
+      {
+        log: ($new.log // $old.log // {loglevel:"warning"}),
+        inbounds: $all_inbounds,
+        outbounds: $outbounds,
+        routing: (($old.routing // {}) + {rules:$rules})
+      }
+    ' "$previous_config" "$generated_config" > "$output_config" || {
+        log_error "合并 Xray 配置失败"
+        return 1
+    }
+    jq -e '.inbounds | length > 0' "$output_config" >/dev/null
+}
+
 config_xray() {
     config_type=$1
     mkdir -p /etc/xrayL
@@ -687,13 +750,14 @@ config_xray() {
         log_error "端口范围无效：起始端口必须为 1-65535，数量为 1-1000，且结束端口不能超过 65535"
         return 1
     fi
+    check_port_conflicts "$START_PORT" "$PORT_COUNT" || return 1
     IP_ADDRESSES=()
     for ((port_index=0; port_index<PORT_COUNT; port_index++)); do IP_ADDRESSES+=("0.0.0.0"); done
 
     # 认证开关
     if [ "$config_type" == "socks" ] || [ "$config_type" == "http" ]; then
         read -p "启用认证? (y/N): " ENABLE_AUTH
-        ENABLE_AUTH=${ENABLE_AUTH:-n}
+        ENABLE_AUTH=${ENABLE_AUTH:-y}
         
         if [[ $ENABLE_AUTH =~ ^[Yy]$ ]]; then
             read -p "用户名 (默认: socksadmin): " PROXY_USER
@@ -815,6 +879,22 @@ EOF
     if ! generate_runtime_config "$config_type" "$START_PORT" "${#IP_ADDRESSES[@]}" "$staged_config"; then
         rm -f "$staged_config"
         return 1
+    fi
+    if [[ -s "$runtime_config" ]]; then
+        local merged_config
+        merged_config=$(create_staged_config_path "$runtime_config") || {
+            rm -f "$staged_config"
+            return 1
+        }
+        if ! merge_runtime_config "$runtime_config" "$staged_config" "$merged_config"; then
+            rm -f "$staged_config" "$merged_config"
+            return 1
+        fi
+        mv -f "$merged_config" "$staged_config" || {
+            rm -f "$staged_config" "$merged_config"
+            log_error "无法替换为合并后的暂存配置"
+            return 1
+        }
     fi
     if [[ -x /usr/local/bin/xrayL ]]; then
         if ! /usr/local/bin/xrayL run -test -config "$staged_config"; then
