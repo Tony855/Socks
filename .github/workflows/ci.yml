@@ -39,3 +39,5 @@ jobs:
           grep -Fq 'touch /var/log/xrayL/access.log /var/log/xrayL/error.log' Xraysocks-DFauth.sh
       - name: Public IPv4 and exporter tests
         run: bash tests/test_public_ip.sh Xraysocks-DFauth.sh
+      - name: Runtime config merge tests
+        run: bash tests/test_runtime_config.sh Xraysocks-DFauth.sh
