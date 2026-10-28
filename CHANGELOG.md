@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.5.2 - 2026-10-29
+- Put the newly generated inbound-specific direct routing rule before retained legacy rules so catch-all rules cannot intercept the new SOCKS5 listener.
+- Advertise the detected public IPv4 as the SOCKS UDP relay IP instead of `0.0.0.0`.
+- Add regression coverage for catch-all routing precedence and public UDP relay IP generation.
+
 ## 2.5.1 - 2026-10-28
 - Fix stale routing rules when replacing an inbound on an existing port; remove the replaced inbound's tags from old rules while preserving rules for unrelated inbounds.
 - Add regression coverage for SOCKS5/VMess coexistence, same-port replacement, routing preservation, and stale-route removal.
