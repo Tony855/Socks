@@ -138,7 +138,7 @@ config_xray() {
   CONFIG_TYPE="$config_type" START_PORT="$start_port" COUNT="$count" \
     SOCKS_USERNAME="$username" SOCKS_PASSWORD="$password" UUID="$uuid" WS_PATH="$ws_path" \
     CONFIG_FILE="$CONFIG_FILE" python3 <<'PY'
-import json, os, tempfile
+import grp, json, os, tempfile
 kind = os.environ["CONFIG_TYPE"]
 start = int(os.environ["START_PORT"])
 count = int(os.environ["COUNT"])
@@ -186,7 +186,7 @@ try:
         json.dump(config, f, indent=2)
         f.write("\n")
     os.chmod(tmp, 0o640)
-    os.chown(tmp, 0, 0)
+    os.chown(tmp, 0, grp.getgrnam("nogroup").gr_gid)
     os.replace(tmp, path)
 finally:
     if os.path.exists(tmp):
