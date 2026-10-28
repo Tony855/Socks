@@ -42,19 +42,21 @@ pass=$((pass+1))
 cat > "$tmp/old-with-socks.json" <<'JSON'
 {
   "inbounds":[
-    {"listen":"0.0.0.0","port":21080,"protocol":"socks","tag":"old-socks","settings":{"auth":"noauth","udp":true}},
+    {"listen":"0.0.0.0","port":21080,"protocol":"socks","tag":"in-21080","settings":{"auth":"noauth","udp":true}},
     {"listen":"0.0.0.0","port":22080,"protocol":"vmess","tag":"in-22080","settings":{"clients":[{"id":"11111111-1111-4111-8111-111111111111","alterId":0}]}}
   ],
-  "outbounds":[{"protocol":"freedom","tag":"direct"}],
-  "routing":{"rules":[]}
+  "outbounds":[{"protocol":"freedom","tag":"direct"},{"protocol":"blackhole","tag":"blocked"}],
+  "routing":{"rules":[{"type":"field","inboundTag":["in-21080"],"outboundTag":"blocked"}]}
 }
 JSON
 merge_runtime_config "$tmp/old-with-socks.json" "$tmp/generated.json" "$tmp/replaced.json" || fail 'replace same-port inbound'
 jq -e '
   ([.inbounds[] | select(.port==21080)] | length == 1) and
   ([.inbounds[] | select(.port==21080) | .tag] == ["in-21080"]) and
-  ([.inbounds[] | select(.port==22080 and .protocol=="vmess")] | length == 1)
-' "$tmp/replaced.json" >/dev/null || fail 'same-port replacement duplicated or lost inbounds'
+  ([.inbounds[] | select(.port==22080 and .protocol=="vmess")] | length == 1) and
+  ([.routing.rules[] | select(.inboundTag==["in-21080"] and .outboundTag=="blocked")] | length == 0) and
+  ([.routing.rules[] | select(.inboundTag==["in-21080"] and .outboundTag=="direct")] | length == 1)
+' "$tmp/replaced.json" >/dev/null || fail 'same-port replacement retained a stale route or lost inbounds'
 pass=$((pass+1))
 
 printf '{broken json' > "$tmp/broken.json"
