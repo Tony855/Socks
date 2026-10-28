@@ -7,8 +7,20 @@ sed '/^if \[\[ "\${BASH_SOURCE\[0\]}" == "\$0" \]\]; then$/,$d' "$source_script"
 # shellcheck disable=SC1090
 source "$tmp/functions.sh"
 
+# Staged daemon configs must retain a .json suffix for Xray format detection.
+staged_config=$(create_staged_config_path "$tmp") || fail 'create staged config path'
+[[ "$staged_config" == *.json ]] || fail "staged config must end in .json: $staged_config"
+[[ -f "$staged_config" ]] || fail 'staged config file should exist'
+rm -f "$staged_config"
+pass=1
 pass=0
 fail() { echo "FAIL: $*" >&2; exit 1; }
+# Staged daemon configs must retain a .json suffix for Xray format detection.
+staged_config=$(create_staged_config_path "$tmp") || fail 'create staged config path'
+[[ "$staged_config" == *.json ]] || fail "staged config must end in .json: $staged_config"
+[[ -f "$staged_config" ]] || fail 'staged config file should exist'
+rm -f "$staged_config"
+pass=$((pass+1))
 assert_public() { is_public_ipv4 "$1" || fail "expected public IPv4: $1"; pass=$((pass+1)); }
 assert_nonpublic() { if is_public_ipv4 "$1"; then fail "expected non-public IPv4: $1"; fi; pass=$((pass+1)); }
 assert_public 151.242.11.70

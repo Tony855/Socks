@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.4.1 - 2026-10-28
+- Keep staged runtime configuration filenames ending in `.json` so current Xray versions can identify the JSON format during `run -test`.
+- Add a regression test for the staged configuration filename.
+
 ## 2.4.0 - 2026-10-24
 - Align SOCKS5 and HTTP export metadata with the selected authentication mode; anonymous exports no longer contain empty credentials.
 - Generate export JSON with jq to safely encode special characters, percent-encode URI userinfo, and escape Proxifier XML credentials.

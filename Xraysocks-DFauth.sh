@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # XrayL configuration utility
-# Version: 2.4.0
+# Version: 2.4.1
 # Change log: see CHANGELOG.md in repository.
 
-SCRIPT_VERSION="2.4.0"
+SCRIPT_VERSION="2.4.1"
 # -----------------------------------------------------------------------------
 # Shared helpers: diagnostics, dependency checks, and safe entry-point behavior
 # -----------------------------------------------------------------------------
@@ -586,6 +586,13 @@ generate_http_configs() {
 
 
 # Build valid Xray JSON. Xray's native configuration format is JSON, not TOML.
+# Xray detects JSON format from the file extension when -format is not set.
+# Keep staged config files suffixed with .json so current Xray releases can test them.
+create_staged_config_path() {
+    local runtime_config="${1:-/etc/xrayL/config.json}"
+    mktemp --suffix=.json "${runtime_config}.XXXXXX"
+}
+
 generate_runtime_config() {
     local config_type="${1:-}" start_port="${2:-}" port_count="${3:-}" output_file="${4:-}"
     local temp_dir inbound_file port_index port tag
@@ -805,7 +812,7 @@ EOF
     # Stage and validate the new JSON before replacing the active config.
     local runtime_config="/etc/xrayL/config.json"
     local staged_config
-    staged_config=$(mktemp /etc/xrayL/config.json.XXXXXX) || return 1
+    staged_config=$(create_staged_config_path "$runtime_config") || return 1
     if ! generate_runtime_config "$config_type" "$START_PORT" "${#IP_ADDRESSES[@]}" "$staged_config"; then
         rm -f "$staged_config"
         return 1
