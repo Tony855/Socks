@@ -723,7 +723,7 @@ merge_runtime_config() {
       ($old.outbounds // $new.outbounds // []) as $old_outbounds |
       (if any($old_outbounds[]?; .tag == "direct") then $old_outbounds
        else $old_outbounds + [{protocol:"freedom",tag:"direct"}] end) as $outbounds |
-      ((($old.routing.rules // []) | map(
+      (($old.routing.rules // []) | map(
         if (.inboundTag? | type) == "array" then
           (.inboundTag = ([.inboundTag[] | select(. as $tag | ($replaced_tags | index($tag)) == null)])
            | if (.inboundTag | length) > 0 then . else empty end)
