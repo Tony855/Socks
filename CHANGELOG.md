@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.5.1 - 2026-10-28
+- Add regression coverage for preserving existing VMess/SOCKS/HTTP inbounds when adding or replacing a selected proxy port.
+- Verify merged routing and outbound settings remain valid and that an inbound on the selected port is replaced without dropping unrelated ports.
+
+
 ## 2.5.0 - 2026-10-28
 - Default SOCKS5 configuration to port 21080 and enable username/password authentication by default.
 - Preserve unrelated existing Xray inbounds and outbound/routing settings when adding or updating a protocol; replace only inbounds on the selected ports.
