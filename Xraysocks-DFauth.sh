@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # XrayL configuration utility
-# Version: 2.5.1
+# Version: 2.5.2
 # Change log: see CHANGELOG.md in repository.
 
-SCRIPT_VERSION="2.5.1"
+SCRIPT_VERSION="2.5.2"
 # -----------------------------------------------------------------------------
 # Shared helpers: diagnostics, dependency checks, and safe entry-point behavior
 # -----------------------------------------------------------------------------
@@ -616,6 +616,7 @@ generate_runtime_config() {
             --arg password "${PROXY_PASS:-}" \
             --arg uuid "${UUID:-}" \
             --arg ws_path "${WS_PATH:-/ws}" \
+            --arg udp_ip "${PUBLIC_IPV4:-0.0.0.0}" \
             --argjson port "$port" '
             {
               listen: "0.0.0.0",
@@ -624,8 +625,8 @@ generate_runtime_config() {
               tag: $tag,
               settings: (if $protocol == "socks" then
                   (if $user != "" then
-                    {auth:"password", accounts:[{user:$user, pass:$password}], udp:true, ip:"0.0.0.0"}
-                   else {auth:"noauth", udp:true, ip:"0.0.0.0"} end)
+                    {auth:"password", accounts:[{user:$user, pass:$password}], udp:true, ip:$udp_ip}
+                   else {auth:"noauth", udp:true, ip:$udp_ip} end)
                 elif $protocol == "vmess" then
                   {clients:[{id:$uuid, alterId:0}]}
                 else
@@ -727,7 +728,7 @@ merge_runtime_config() {
           (.inboundTag = ([.inboundTag[] | select(. as $tag | ($replaced_tags | index($tag)) == null)])
            | if (.inboundTag | length) > 0 then . else empty end)
         else . end
-      )) + [{type:"field", inboundTag:($new.inbounds | map(.tag)), outboundTag:"direct"}]) as $rules |
+      )) as $old_rules |\n      ([{type:"field", inboundTag:($new.inbounds | map(.tag)), outboundTag:"direct"}] + $old_rules) as $rules |
       {
         log: ($new.log // $old.log // {loglevel:"warning"}),
         inbounds: $all_inbounds,
