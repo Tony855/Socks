@@ -1,8 +1,8 @@
 # Changelog
 
 ## 2.5.1 - 2026-10-28
-- Add regression coverage for preserving existing VMess/SOCKS/HTTP inbounds when adding or replacing a selected proxy port.
-- Verify merged routing and outbound settings remain valid and that an inbound on the selected port is replaced without dropping unrelated ports.
+- Fix stale routing rules when replacing an inbound on an existing port; remove the replaced inbound's tags from old rules while preserving rules for unrelated inbounds.
+- Add regression coverage for SOCKS5/VMess coexistence, same-port replacement, routing preservation, and stale-route removal.
 
 
 ## 2.5.0 - 2026-10-28
