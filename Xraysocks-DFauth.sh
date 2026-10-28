@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # XrayL configuration utility
-# Version: 2.5.0
+# Version: 2.5.1
 # Change log: see CHANGELOG.md in repository.
 
-SCRIPT_VERSION="2.5.0"
+SCRIPT_VERSION="2.5.1"
 # -----------------------------------------------------------------------------
 # Shared helpers: diagnostics, dependency checks, and safe entry-point behavior
 # -----------------------------------------------------------------------------
@@ -714,12 +714,20 @@ merge_runtime_config() {
     jq -s '
       .[0] as $old | .[1] as $new |
       ($new.inbounds | map(.port)) as $new_ports |
+      (($old.inbounds // [])
+        | map(select(.port as $p | ($new_ports | index($p)) != null) | .tag)
+        | map(select(. != null))) as $replaced_tags |
       (($old.inbounds // []) | map(select((.port as $p | ($new_ports | index($p)) == null)))) as $kept |
       ($kept + ($new.inbounds // [])) as $all_inbounds |
       ($old.outbounds // $new.outbounds // []) as $old_outbounds |
       (if any($old_outbounds[]?; .tag == "direct") then $old_outbounds
        else $old_outbounds + [{protocol:"freedom",tag:"direct"}] end) as $outbounds |
-      (($old.routing.rules // []) + [{type:"field", inboundTag:($new.inbounds | map(.tag)), outboundTag:"direct"}]) as $rules |
+      ((($old.routing.rules // []) | map(
+        if (.inboundTag? | type) == "array" then
+          (.inboundTag = ([.inboundTag[] | select(. as $tag | ($replaced_tags | index($tag)) == null)])
+           | if (.inboundTag | length) > 0 then . else empty end)
+        else . end
+      )) + [{type:"field", inboundTag:($new.inbounds | map(.tag)), outboundTag:"direct"}]) as $rules |
       {
         log: ($new.log // $old.log // {loglevel:"warning"}),
         inbounds: $all_inbounds,

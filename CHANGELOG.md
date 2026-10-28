@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.5.1 - 2026-10-28
+- Fix stale routing rules when replacing an inbound on an existing port; remove the replaced inbound's tags from old rules while preserving rules for unrelated inbounds.
+- Add regression coverage for SOCKS5/VMess coexistence, same-port replacement, routing preservation, and stale-route removal.
+
+
 ## 2.5.0 - 2026-10-28
 - Default SOCKS5 configuration to port 21080 and enable username/password authentication by default.
 - Preserve unrelated existing Xray inbounds and outbound/routing settings when adding or updating a protocol; replace only inbounds on the selected ports.
