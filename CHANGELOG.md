@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.4.3 - 2026-10-28
+- Preserve existing `/var/log/xrayL` logs during installation instead of recursively deleting the directory.
+- Create missing access/error logs and set service-user ownership and restrictive permissions explicitly.
+- Add CI regression coverage to prevent destructive log-directory cleanup from returning.
+
 ## 2.4.2 - 2026-10-28
 - Fix XrayL service startup by generating Xray-compatible JSON at /etc/xrayL/config.json and using the matching `run -config` systemd command.
 - Create access/error logs with ownership and permissions readable/writable by the `nobody` service account, preventing logger permission failures.
