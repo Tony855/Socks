@@ -1,121 +1,239 @@
-DEFAULT_START_PORT=21000                         #默认起始端口
-DEFAULT_SOCKS_USERNAME="socksadmin"                   #默认socks账号
-DEFAULT_SOCKS_PASSWORD="1234567890"               #默认socks密码
-DEFAULT_WS_PATH="/ws"                            #默认ws路径
-DEFAULT_UUID=$(cat /proc/sys/kernel/random/uuid) #默认随机UUID
+#!/usr/bin/env bash
+set -Eeuo pipefail
 
-IP_ADDRESSES=($(hostname -I))
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+VERSION="$(cat "${SCRIPT_DIR}/VERSION" 2>/dev/null || printf 'dev')"
+XRAY_VERSION="${XRAY_VERSION:-25.3.6}"
+DEFAULT_START_PORT=21090
+DEFAULT_SOCKS_USERNAME="socksadmin"
+DEFAULT_WS_PATH="/ws"
+DEFAULT_UUID="$(cat /proc/sys/kernel/random/uuid 2>/dev/null || true)"
+CONFIG_DIR="/etc/xrayL"
+CONFIG_FILE="${CONFIG_DIR}/config.json"
+LOG_DIR="/var/log/xrayL"
+SERVICE_FILE="/etc/systemd/system/xrayL.service"
+BIN="/usr/local/bin/xrayL"
+
+log() { printf '[XrayL] %s\n' "$*"; }
+die() { log "错误：$*" >&2; exit 1; }
+
+require_root() {
+  [[ "${EUID}" -eq 0 ]] || die "请使用 root 或 sudo 运行。"
+  command -v systemctl >/dev/null 2>&1 || die "当前系统未检测到 systemd。"
+  command -v python3 >/dev/null 2>&1 || die "缺少 python3，请先安装。"
+  getent group nogroup >/dev/null 2>&1 || die "当前系统缺少 nogroup 组；请确认目标系统为 Debian/Ubuntu。"
+}
+
+install_dependencies() {
+  if ! command -v unzip >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
+    if command -v apt-get >/dev/null 2>&1; then
+      apt-get update
+      DEBIAN_FRONTEND=noninteractive apt-get install -y unzip curl ca-certificates
+    else
+      die "当前安装脚本仅支持 Debian/Ubuntu，请手动安装 unzip、curl、ca-certificates。"
+    fi
+  fi
+}
 
 install_xray() {
-	echo "安装 Xray..."
-	apt-get install unzip -y || yum install unzip -y
-	wget https://github.com/XTLS/Xray-core/releases/download/v25.3.6/Xray-linux-64.zip
-	unzip Xray-linux-64.zip
-	mv xray /usr/local/bin/xrayL
-	chmod +x /usr/local/bin/xrayL
-	cat <<EOF >/etc/systemd/system/xrayL.service
+  install_dependencies
+  local arch asset tmpdir
+  arch="$(uname -m)"
+  case "$arch" in
+    x86_64|amd64) asset="Xray-linux-64.zip" ;;
+    aarch64|arm64) asset="Xray-linux-arm64-v8a.zip" ;;
+    *) die "暂不支持 CPU 架构：$arch" ;;
+  esac
+
+  tmpdir="$(mktemp -d)"
+  local url="https://github.com/XTLS/Xray-core/releases/download/v${XRAY_VERSION}/${asset}"
+  log "下载 Xray-core v${XRAY_VERSION}（${arch}）"
+  if ! curl --fail --location --retry 3 --connect-timeout 15 "$url" -o "$tmpdir/xray.zip"; then
+    rm -rf "$tmpdir"
+    die "下载 Xray-core 失败，请检查版本号、网络或 GitHub 可用性。"
+  fi
+  if ! unzip -oq "$tmpdir/xray.zip" xray -d "$tmpdir"; then
+    rm -rf "$tmpdir"
+    die "解压 Xray-core 失败。"
+  fi
+  install -m 0755 "$tmpdir/xray" "$BIN"
+  rm -rf "$tmpdir"
+  "$BIN" version
+}
+
+prepare_service() {
+  install -d -o nobody -g nogroup -m 0750 "$CONFIG_DIR" "$LOG_DIR"
+  touch "$LOG_DIR/access.log" "$LOG_DIR/error.log"
+  chown nobody:nogroup "$LOG_DIR/access.log" "$LOG_DIR/error.log"
+  chmod 0640 "$LOG_DIR/access.log" "$LOG_DIR/error.log"
+
+  cat >"$SERVICE_FILE" <<'UNIT'
 [Unit]
-Description=XrayL Service
-After=network.target
+Description=XrayL Proxy Service
+Wants=network-online.target
+After=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/xrayL -c /etc/xrayL/config.toml
-Restart=on-failure
+Type=simple
 User=nobody
+Group=nogroup
+ExecStart=/usr/local/bin/xrayL run -config /etc/xrayL/config.json
+Restart=on-failure
 RestartSec=3
+UMask=0027
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=true
+ReadWritePaths=/var/log/xrayL
 
 [Install]
 WantedBy=multi-user.target
-EOF
-	systemctl daemon-reload
-	systemctl enable xrayL.service
-	systemctl start xrayL.service
-	echo "Xray 安装完成."
+UNIT
+
+  systemctl daemon-reload
+  systemctl enable xrayL.service
 }
+
+valid_port() {
+  [[ "$1" =~ ^[0-9]+$ ]] && (( $1 >= 1 && $1 <= 65535 ))
+}
+
 config_xray() {
-	config_type=$1
-	mkdir -p /etc/xrayL
-	if [ "$config_type" != "socks" ] && [ "$config_type" != "vmess" ]; then
-		echo "类型错误！仅支持socks和vmess."
-		exit 1
-	fi
+  local config_type="$1" start_port count username password uuid ws_path
+  [[ "$config_type" == "socks" || "$config_type" == "vmess" ]] || die "仅支持 socks 或 vmess。"
 
-	read -p "起始端口 (默认 $DEFAULT_START_PORT): " START_PORT
-	START_PORT=${START_PORT:-$DEFAULT_START_PORT}
-	if [ "$config_type" == "socks" ]; then
-		read -p "SOCKS 账号 (默认 $DEFAULT_SOCKS_USERNAME): " SOCKS_USERNAME
-		SOCKS_USERNAME=${SOCKS_USERNAME:-$DEFAULT_SOCKS_USERNAME}
+  read -r -p "起始端口（默认 ${DEFAULT_START_PORT}）: " start_port
+  start_port="${start_port:-$DEFAULT_START_PORT}"
+  valid_port "$start_port" || die "端口必须是 1-65535 的整数。"
 
-		read -p "SOCKS 密码 (默认 $DEFAULT_SOCKS_PASSWORD): " SOCKS_PASSWORD
-		SOCKS_PASSWORD=${SOCKS_PASSWORD:-$DEFAULT_SOCKS_PASSWORD}
-	elif [ "$config_type" == "vmess" ]; then
-		read -p "UUID (默认随机): " UUID
-		UUID=${UUID:-$DEFAULT_UUID}
-		read -p "WebSocket 路径 (默认 $DEFAULT_WS_PATH): " WS_PATH
-		WS_PATH=${WS_PATH:-$DEFAULT_WS_PATH}
-	fi
+  read -r -p "生成几个入站端口（默认 1）: " count
+  count="${count:-1}"
+  [[ "$count" =~ ^[1-9][0-9]*$ ]] || die "数量必须是正整数。"
+  (( start_port + count - 1 <= 65535 )) || die "端口范围超出 65535。"
 
-	for ((i = 0; i < ${#IP_ADDRESSES[@]}; i++)); do
-		config_content+="[[inbounds]]\n"
-		config_content+="port = $((START_PORT + i))\n"
-		config_content+="protocol = \"$config_type\"\n"
-		config_content+="tag = \"tag_$((i + 1))\"\n"
-		config_content+="[inbounds.settings]\n"
-		if [ "$config_type" == "socks" ]; then
-			config_content+="auth = \"password\"\n"
-			config_content+="udp = true\n"
-			config_content+="tcp = true\n"
-			config_content+="ip = \"${IP_ADDRESSES[i]}\"\n"
-			config_content+="[[inbounds.settings.accounts]]\n"
-			config_content+="user = \"$SOCKS_USERNAME\"\n"
-			config_content+="pass = \"$SOCKS_PASSWORD\"\n"
-		elif [ "$config_type" == "vmess" ]; then
-			config_content+="[[inbounds.settings.clients]]\n"
-			config_content+="id = \"$UUID\"\n"
-			config_content+="[inbounds.streamSettings]\n"
-			config_content+="network = \"ws\"\n"
-			config_content+="[inbounds.streamSettings.wsSettings]\n"
-			config_content+="path = \"$WS_PATH\"\n\n"
-		fi
-		config_content+="[[outbounds]]\n"
-		config_content+="sendThrough = \"${IP_ADDRESSES[i]}\"\n"
-		config_content+="protocol = \"freedom\"\n"
-		config_content+="tag = \"tag_$((i + 1))\"\n\n"
-		config_content+="[[routing.rules]]\n"
-		config_content+="type = \"field\"\n"
-		config_content+="inboundTag = \"tag_$((i + 1))\"\n"
-		config_content+="outboundTag = \"tag_$((i + 1))\"\n\n\n"
-	done
-	echo -e "$config_content" >/etc/xrayL/config.toml
-	systemctl restart xrayL.service
-	systemctl --no-pager status xrayL.service
-	echo ""
-	echo "生成 $config_type 配置完成"
-	echo "起始端口:$START_PORT"
-	echo "结束端口:$(($START_PORT + $i - 1))"
-	if [ "$config_type" == "socks" ]; then
-		echo "socks账号:$SOCKS_USERNAME"
-		echo "socks密码:$SOCKS_PASSWORD"
-	elif [ "$config_type" == "vmess" ]; then
-		echo "UUID:$UUID"
-		echo "ws路径:$WS_PATH"
-	fi
-	echo ""
+  username="" password="" uuid="" ws_path=""
+  if [[ "$config_type" == "socks" ]]; then
+    read -r -p "SOCKS 账号（默认 ${DEFAULT_SOCKS_USERNAME}）: " username
+    username="${username:-$DEFAULT_SOCKS_USERNAME}"
+    read -r -s -p "SOCKS 密码（留空则随机生成）: " password
+    printf '\n'
+    if [[ -z "$password" ]]; then
+      password="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+    fi
+  else
+    read -r -p "UUID（默认随机）: " uuid
+    uuid="${uuid:-$DEFAULT_UUID}"
+    [[ "$uuid" =~ ^[0-9a-fA-F-]{36}$ ]] || die "UUID 格式无效。"
+    read -r -p "WebSocket 路径（默认 ${DEFAULT_WS_PATH}）: " ws_path
+    ws_path="${ws_path:-$DEFAULT_WS_PATH}"
+    [[ "$ws_path" == /* ]] || die "WebSocket 路径必须以 / 开头。"
+  fi
+
+  install -d -o nobody -g nogroup -m 0750 "$CONFIG_DIR" "$LOG_DIR"
+  touch "$LOG_DIR/access.log" "$LOG_DIR/error.log"
+  chown nobody:nogroup "$LOG_DIR/access.log" "$LOG_DIR/error.log"
+  chmod 0640 "$LOG_DIR/access.log" "$LOG_DIR/error.log"
+
+  CONFIG_TYPE="$config_type" START_PORT="$start_port" COUNT="$count" \
+    SOCKS_USERNAME="$username" SOCKS_PASSWORD="$password" UUID="$uuid" WS_PATH="$ws_path" \
+    CONFIG_FILE="$CONFIG_FILE" python3 <<'PY'
+import json, os, tempfile
+kind = os.environ["CONFIG_TYPE"]
+start = int(os.environ["START_PORT"])
+count = int(os.environ["COUNT"])
+inbounds = []
+for i in range(count):
+    port = start + i
+    inbound = {
+        "listen": "0.0.0.0",
+        "port": port,
+        "protocol": kind,
+        "tag": f"{kind}-{port}",
+        "settings": {},
+    }
+    if kind == "socks":
+        inbound["settings"] = {
+            "auth": "password",
+            "udp": True,
+            "accounts": [{
+                "user": os.environ["SOCKS_USERNAME"],
+                "pass": os.environ["SOCKS_PASSWORD"],
+            }],
+        }
+    else:
+        inbound["settings"] = {
+            "clients": [{"id": os.environ["UUID"], "alterId": 0}]
+        }
+        inbound["streamSettings"] = {
+            "network": "ws",
+            "wsSettings": {"path": os.environ["WS_PATH"]},
+        }
+    inbounds.append(inbound)
+config = {
+    "log": {
+        "access": "/var/log/xrayL/access.log",
+        "error": "/var/log/xrayL/error.log",
+        "loglevel": "warning",
+    },
+    "inbounds": inbounds,
+    "outbounds": [{"protocol": "freedom", "tag": "direct"}],
 }
+path = os.environ["CONFIG_FILE"]
+fd, tmp = tempfile.mkstemp(prefix=".config.", dir=os.path.dirname(path), text=True)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(config, f, indent=2)
+        f.write("\n")
+    os.chmod(tmp, 0o640)
+    os.chown(tmp, 0, 0)
+    os.replace(tmp, path)
+finally:
+    if os.path.exists(tmp):
+        os.unlink(tmp)
+PY
+
+  "$BIN" run -test -config "$CONFIG_FILE"
+  if ! systemctl restart xrayL.service; then
+    journalctl -u xrayL.service -n 60 --no-pager || true
+    die "XrayL 服务重启失败。"
+  fi
+  if ! systemctl is-active --quiet xrayL.service; then
+    journalctl -u xrayL.service -n 60 --no-pager || true
+    die "XrayL 服务未进入 active 状态。"
+  fi
+
+  log "配置生成完成：类型=$config_type，端口范围=$start_port-$((start_port + count - 1))"
+  if [[ "$config_type" == "socks" ]]; then
+    log "SOCKS 用户名：$username"
+    log "SOCKS 密码：$password"
+  else
+    log "VMess UUID：$uuid"
+    log "WebSocket 路径：$ws_path"
+  fi
+  log "服务监听 0.0.0.0；请确认云厂商防火墙已放行对应 TCP 端口。"
+}
+
 main() {
-	[ -x "$(command -v xrayL)" ] || install_xray
-	if [ $# -eq 1 ]; then
-		config_type="$1"
-	else
-		read -p "选择生成的节点类型 (socks/vmess): " config_type
-	fi
-	if [ "$config_type" == "vmess" ]; then
-		config_xray "vmess"
-	elif [ "$config_type" == "socks" ]; then
-		config_xray "socks"
-	else
-		echo "未正确选择类型，使用默认sokcs配置."
-		config_xray "socks"
-	fi
+  require_root
+  if [[ ! -x "$BIN" ]]; then
+    install_xray
+  else
+    log "检测到已有 XrayL 二进制，跳过覆盖；版本如下："
+    "$BIN" version || true
+  fi
+  prepare_service
+
+  local config_type="${1:-}"
+  if [[ -z "$config_type" ]]; then
+    read -r -p "选择节点类型（socks/vmess，默认 socks）: " config_type
+    config_type="${config_type:-socks}"
+  fi
+  config_xray "$config_type"
 }
+
+if [[ "${1:-}" == "--version" ]]; then
+  echo "$VERSION"
+  exit 0
+fi
 main "$@"
