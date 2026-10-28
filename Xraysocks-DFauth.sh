@@ -715,7 +715,7 @@ merge_runtime_config() {
       .[0] as $old | .[1] as $new |
       ($new.inbounds | map(.port)) as $new_ports |
       (($old.inbounds // [])
-        | map(select((.port as $p | ($new_ports | index($p)) != null) | not) | .tag)
+        | map(select(.port as $p | ($new_ports | index($p)) != null) | .tag)
         | map(select(. != null))) as $replaced_tags |
       (($old.inbounds // []) | map(select((.port as $p | ($new_ports | index($p)) == null)))) as $kept |
       ($kept + ($new.inbounds // [])) as $all_inbounds |
