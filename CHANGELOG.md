@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.5.0 - 2026-10-28
+- Default SOCKS5 configuration to port 21080 and enable username/password authentication by default.
+- Preserve unrelated existing Xray inbounds and outbound/routing settings when adding or updating a protocol; replace only inbounds on the selected ports.
+- Preflight selected ports for conflicts and retain staged validation plus automatic rollback on service failure.
+- Add regression tests for SOCKS5 + VMess coexistence, same-port replacement, and authentication settings.
+
 ## 2.4.3 - 2026-10-28
 - Preserve existing `/var/log/xrayL` logs during installation instead of recursively deleting the directory.
 - Create missing access/error logs and set service-user ownership and restrictive permissions explicitly.
