@@ -78,11 +78,13 @@ write_config_and_restart() {
   [[ "$EUID" -eq 0 ]] || { die "请使用 root 运行"; return 1; }
   command -v jq >/dev/null 2>&1 || { die "缺少 jq"; return 1; }
   resolve_xray_bin || return 1
-  install -d -m 0750 "$CONFIG_DIR" "$LOG_DIR"
-  touch "$LOG_DIR/access.log" "$LOG_DIR/error.log"
-  chmod 0640 "$LOG_DIR/access.log" "$LOG_DIR/error.log"
   local temp backup="" group
   group="$(id -gn nobody 2>/dev/null || id -gn)"
+  install -d -o root -g "$group" -m 0750 "$CONFIG_DIR"
+  install -d -o nobody -g "$group" -m 0750 "$LOG_DIR"
+  touch "$LOG_DIR/access.log" "$LOG_DIR/error.log"
+  chown nobody:"$group" "$LOG_DIR/access.log" "$LOG_DIR/error.log"
+  chmod 0640 "$LOG_DIR/access.log" "$LOG_DIR/error.log"
   temp="$(mktemp "$CONFIG_DIR/.config.XXXXXX.json")"
   if ! generate_config > "$temp"; then rm -f "$temp"; return 1; fi
   chmod 0640 "$temp"
@@ -144,7 +146,7 @@ prompt_and_run() {
     socks|http)
       read -r -p "上游用户名（无认证留空）: " UPSTREAM_USER
       if [[ -n "$UPSTREAM_USER" ]]; then read -r -s -p "上游密码: " UPSTREAM_PASS; printf '\n'; fi
-      read -r -p "上游启用 TLS? (y/N): " a; [[ "$a" =~ ^[Yy]$ ]] && UPSTREAM_SECURITY="tls" || UPSTREAM_SECURITY="none" ;;
+      if [[ "$UPSTREAM_PROTOCOL" == http ]]; then read -r -p "HTTP 上游启用 TLS? (y/N): " a; [[ "$a" =~ ^[Yy]$ ]] && UPSTREAM_SECURITY="tls" || UPSTREAM_SECURITY="none"; else UPSTREAM_SECURITY="none"; fi ;;
     vmess|vless)
       read -r -p "上游 UUID: " UPSTREAM_UUID
       if [[ "$UPSTREAM_PROTOCOL" == vless ]]; then read -r -p "VLESS flow（通常留空）: " UPSTREAM_FLOW; fi ;;
