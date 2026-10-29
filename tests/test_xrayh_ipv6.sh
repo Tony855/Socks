@@ -39,6 +39,7 @@ for proto in socks http vmess vless trojan shadowsocks; do
     (.inbounds[0].listen=="::") and
     (.inbounds[0].sockopt.v6only==true) and
     (.inbounds[0].protocol=="socks") and
+    (.inbounds[0].settings.udp==false) and
     (.outbounds|length==1) and
     (.outbounds[0].protocol==$proto) and
     (.outbounds[0].tag=="upstream-proxy") and
