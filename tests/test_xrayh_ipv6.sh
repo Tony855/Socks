@@ -23,6 +23,19 @@ grep -Fq 'sendThrough:$ipv6' "$script" || fail 'egress must bind selected IPv6 s
 ! grep -Fq 'sendThrough:"0.0.0.0"' "$script" || fail 'IPv4 egress binding must not return'
 pass=$((pass+5))
 
+# Deployment safety invariants: validate before replacement, preserve prior files,
+# run as an unprivileged account, and keep the writable surface limited to logs.
+grep -Fq 'cp -a "$CONFIG_FILE" "$backup"' "$script" || fail 'existing config must be backed up before replacement'
+grep -Fq 'cp -a "$backup" "$CONFIG_FILE"' "$script" || fail 'failed service start must restore old config'
+grep -Fq 'cp -a "$service_backup" "$SERVICE_FILE"' "$script" || fail 'failed service start must restore old service unit'
+grep -Fq 'User=nobody' "$script" || fail 'service must not run as root'
+grep -Fq 'NoNewPrivileges=true' "$script" || fail 'service must disable privilege escalation'
+grep -Fq 'ProtectSystem=full' "$script" || fail 'service filesystem protection missing'
+grep -Fq 'ProtectHome=true' "$script" || fail 'service home protection missing'
+grep -Fq 'ReadWritePaths=$LOG_DIR' "$script" || fail 'service writable paths must be restricted to logs'
+! grep -Eq 'rm[[:space:]]+-rf[[:space:]]+/(var/lib/docker|var/lib/containers|etc|usr|var/log)' "$script" || fail 'dangerous broad cleanup detected'
+pass=$((pass+9))
+
 for proto in socks http vmess; do
  INBOUND_PROTOCOL="$proto"
  generate_config > "$tmp/$proto.json" || fail "$proto generation"
