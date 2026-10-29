@@ -185,5 +185,5 @@ fi
 grep -Fxq 'disable xrayH-ipv6.service' "$SYSTEMCTL_CALL_LOG" || { echo 'FAIL: first-install rollback did not disable candidate service' >&2; exit 1; }
 echo 'PASS: first-install failure removed candidate files and disabled candidate service'
 
-grep -Fq 'backup="$CONFIG_FILE.bak.' "$script" && grep -Fq '.$"; cp -a "$CONFIG_FILE" "$backup"' "$script" || { echo 'FAIL: backup path must include a timestamp and PID suffix' >&2; exit 1; }
+grep -Fq 'backup="$CONFIG_FILE.bak.' "$script" && grep -Fq 'H%M%S).$"' "$script" || { echo 'FAIL: backup path must include a timestamp and PID suffix' >&2; exit 1; }
 echo 'PASS: config backup path includes a collision-resistant suffix'
