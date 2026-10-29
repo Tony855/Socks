@@ -216,13 +216,14 @@ unset FAIL_SYSTEMCTL_DAEMON_RELOAD
 export FAIL_SYSTEMCTL_RESTART=1
 printf 'old-config\n' > "$CONFIG_FILE"
 printf 'old-service\n' > "$SERVICE_FILE"
-if write_config_and_restart; then
+if write_config_and_restart > "$tmp/rollback-failure.log" 2>&1; then
   echo 'FAIL: deployment unexpectedly succeeded when restart failed' >&2
   exit 1
 fi
 grep -Fxq 'old-config' "$CONFIG_FILE" || { echo 'FAIL: restart failure did not restore config' >&2; exit 1; }
 grep -Fxq 'old-service' "$SERVICE_FILE" || { echo 'FAIL: restart failure did not restore service unit' >&2; exit 1; }
-echo 'PASS: mocked restart failure restored prior config and service unit'
+grep -Fq '回滚不完整' "$tmp/rollback-failure.log" || { echo 'FAIL: incomplete rollback was not clearly reported' >&2; cat "$tmp/rollback-failure.log" >&2; exit 1; }
+echo 'PASS: mocked restart failure restored prior files and reported incomplete rollback'
 
 # First-install failure must remove candidate files because no previous deployment exists.
 unset FAIL_SYSTEMCTL_RESTART
@@ -238,5 +239,5 @@ fi
 grep -Fxq 'disable xrayH-ipv6.service' "$SYSTEMCTL_CALL_LOG" || { echo 'FAIL: first-install rollback did not disable candidate service' >&2; exit 1; }
 echo 'PASS: first-install failure removed candidate files and disabled candidate service'
 
-grep -Fq 'backup="$CONFIG_FILE.bak.' "$script" && grep -Fq 'H%M%S).$"' "$script" || { echo 'FAIL: backup path must include a timestamp and PID suffix' >&2; exit 1; }
+grep -Fq 'backup="$CONFIG_FILE.bak.' "$script" && grep -Fq 'H%M%S).${BASHPID}"' "$script" || { echo 'FAIL: backup path must include a timestamp and PID suffix' >&2; exit 1; }
 echo 'PASS: config backup path includes a collision-resistant suffix'

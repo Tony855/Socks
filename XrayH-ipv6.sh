@@ -110,7 +110,7 @@ write_config_and_restart() {
    return 1
  fi
  if ! "$XRAY_BIN" run -test -config "$temp"; then rm -f "$temp"; die "Xray 配置校验失败；现有配置未改动"; return 1; fi
- if [[ -f "$CONFIG_FILE" ]]; then backup="$CONFIG_FILE.bak.$(date +%Y%m%d_%H%M%S).$"; cp -a "$CONFIG_FILE" "$backup" || { rm -f "$temp" "$backup"; die "备份旧配置失败"; return 1; }; fi
+ if [[ -f "$CONFIG_FILE" ]]; then backup="$CONFIG_FILE.bak.$(date +%Y%m%d_%H%M%S).${BASHPID}"; cp -a "$CONFIG_FILE" "$backup" || { rm -f "$temp" "$backup"; die "备份旧配置失败"; return 1; }; fi
  if [[ -f "$SERVICE_FILE" ]]; then service_backup="$(mktemp "$CONFIG_DIR/.service.XXXXXX")"; cp -a "$SERVICE_FILE" "$service_backup" || { rm -f "$temp" "$service_backup" "$backup"; die "备份旧服务文件失败"; return 1; }; had_service=1; fi
  if ! service_temp="$(mktemp "${SERVICE_FILE}.XXXXXX")"; then
    rm -f "$temp"
@@ -156,24 +156,46 @@ UNIT
  # Roll back both files if any systemd operation fails; never leave a failed
  # candidate unit/config installed after daemon-reload, enable, or restart errors.
  rollback_deployment() {
-   local reason="$1"
+   local reason="$1" rollback_failed=0
    log "部署失败（$reason），开始恢复旧配置和服务文件"
    if [[ -n "$backup" ]]; then
-     cp -a "$backup" "$CONFIG_FILE" || log "错误：恢复旧配置失败：$CONFIG_FILE"
-   else
-     rm -f "$CONFIG_FILE"
+     if ! cp -a "$backup" "$CONFIG_FILE"; then
+       log "错误：恢复旧配置失败：$CONFIG_FILE"
+       rollback_failed=1
+     fi
+   elif ! rm -f "$CONFIG_FILE"; then
+     log "错误：清理首次部署候选配置失败：$CONFIG_FILE"
+     rollback_failed=1
    fi
    if (( had_service )); then
-     cp -a "$service_backup" "$SERVICE_FILE" || log "错误：恢复旧服务文件失败：$SERVICE_FILE"
+     if ! cp -a "$service_backup" "$SERVICE_FILE"; then
+       log "错误：恢复旧服务文件失败：$SERVICE_FILE"
+       rollback_failed=1
+     fi
    else
-     rm -f "$SERVICE_FILE"
-     systemctl disable xrayH-ipv6.service >/dev/null 2>&1 || true
+     if ! rm -f "$SERVICE_FILE"; then
+       log "错误：清理首次部署候选服务文件失败：$SERVICE_FILE"
+       rollback_failed=1
+     fi
+     if ! systemctl disable xrayH-ipv6.service >/dev/null 2>&1; then
+       log "警告：禁用首次部署候选服务失败；请检查 systemctl status xrayH-ipv6.service"
+       rollback_failed=1
+     fi
    fi
-   systemctl daemon-reload || log "警告：回滚后的 systemd daemon-reload 失败"
-   if (( had_service )); then
-     systemctl restart xrayH-ipv6.service || log "警告：旧服务恢复启动失败，请检查 journalctl -u xrayH-ipv6.service"
+   if ! systemctl daemon-reload; then
+     log "警告：回滚后的 systemd daemon-reload 失败"
+     rollback_failed=1
+   fi
+   if (( had_service )) && ! systemctl restart xrayH-ipv6.service; then
+     log "警告：旧服务恢复启动失败，请检查 journalctl -u xrayH-ipv6.service"
+     rollback_failed=1
    fi
    [[ -n "$service_backup" ]] && rm -f "$service_backup"
+   if (( rollback_failed )); then
+     log "严重错误：回滚不完整；请人工核对配置文件、服务文件及 systemd 状态"
+   else
+     log "回滚操作已完成；请确认旧服务状态"
+   fi
    return 1
  }
  if ! systemctl daemon-reload; then
