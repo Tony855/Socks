@@ -6,6 +6,33 @@ trap 'rm -rf "$tmp"' EXIT
 command -v jq >/dev/null
 source "$script"
 pass=0
+# Exercise the real listener probe against a temporary loopback TCP server.
+grep -Fq 'check_xray_listener() {' "$script" || fail 'listener health-check function missing'
+INBOUND_IPV4=127.0.0.1
+python3 - "$tmp/listener-port" <<'PY' &
+import socket, sys
+server = socket.socket()
+server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+server.bind(("127.0.0.1", 0))
+server.listen(1)
+with open(sys.argv[1], "w") as f:
+    f.write(str(server.getsockname()[1]))
+conn, _ = server.accept()
+conn.close()
+server.close()
+PY
+listener_pid=$!
+for _ in $(seq 1 100); do [[ -s "$tmp/listener-port" ]] && break; sleep 0.02; done
+[[ -s "$tmp/listener-port" ]] || fail 'temporary TCP listener did not start'
+INBOUND_PORT="$(cat "$tmp/listener-port")"
+check_xray_listener || fail 'listener probe rejected an available local TCP socket'
+wait "$listener_pid" || fail 'temporary TCP listener failed'
+# A closed local port must be reported as unhealthy; shorten retries for CI.
+INBOUND_PORT=1 XRAY_LISTENER_ATTEMPTS=1 XRAY_LISTENER_TIMEOUT=0.2
+if check_xray_listener >/dev/null 2>&1; then fail 'listener probe accepted a closed TCP port'; fi
+unset XRAY_LISTENER_ATTEMPTS XRAY_LISTENER_TIMEOUT
+pass=$((pass+2))
+
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 INBOUND_PROTOCOL=socks
