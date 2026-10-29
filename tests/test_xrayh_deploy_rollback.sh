@@ -42,6 +42,20 @@ if [[ "${1:-}" == "-a" && "${FAIL_SERVICE_CP:-0}" == 1 && "${2:-}" == "${SERVICE
 exec /bin/cp "$@"
 MOCK_CP
 chmod +x "$tmp/bin/cp"
+cat > "$tmp/bin/chown" <<'MOCK_CHOWN'
+#!/usr/bin/env bash
+if [[ "${FAIL_CONFIG_CHOWN:-0}" == 1 && "${*: -1}" == "$CONFIG_DIR/"\.config.*.json ]]; then exit 1; fi
+if [[ "${FAIL_SERVICE_CHOWN:-0}" == 1 && "${*: -1}" == "$SERVICE_FILE".* ]]; then exit 1; fi
+exec /bin/chown "$@"
+MOCK_CHOWN
+chmod +x "$tmp/bin/chown"
+cat > "$tmp/bin/chmod" <<'MOCK_CHMOD'
+#!/usr/bin/env bash
+if [[ "${FAIL_CONFIG_CHMOD:-0}" == 1 && "${*: -1}" == "$CONFIG_DIR/"\.config.*.json ]]; then exit 1; fi
+if [[ "${FAIL_SERVICE_CHMOD:-0}" == 1 && "${*: -1}" == "$SERVICE_FILE".* ]]; then exit 1; fi
+exec /bin/chmod "$@"
+MOCK_CHMOD
+chmod +x "$tmp/bin/chmod"
 export SERVICE_FILE CONFIG_FILE
 export PATH="$tmp/bin:$PATH"
 export SYSTEMCTL_CALL_LOG="$tmp/systemctl.log"
@@ -59,6 +73,45 @@ INBOUND_USER=test
 INBOUND_PASS=test
 INBOUND_UUID=11111111-1111-4111-8111-111111111111
 EGRESS_IPV6=2001:4860:4860::1
+
+# Config temp permission failures must leave the old deployment untouched and clean candidate files.
+for perm_case in chown chmod; do
+  printf 'old-config\\n' > "$CONFIG_FILE"
+  printf 'old-service\\n' > "$SERVICE_FILE"
+  export "FAIL_CONFIG_${perm_case^^}=1"
+  if write_config_and_restart; then
+    echo "FAIL: deployment unexpectedly succeeded on config $perm_case failure" >&2
+    exit 1
+  fi
+  grep -Fxq 'old-config' "$CONFIG_FILE" || { echo "FAIL: config $perm_case failure changed old config" >&2; exit 1; }
+  grep -Fxq 'old-service' "$SERVICE_FILE" || { echo "FAIL: config $perm_case failure changed old service" >&2; exit 1; }
+  if find "$CONFIG_DIR" -maxdepth 1 -name '.config.*.json' -print -quit | grep -q .; then
+    echo "FAIL: config $perm_case failure left candidate temp" >&2; exit 1
+  fi
+  unset "FAIL_CONFIG_${perm_case^^}"
+  echo "PASS: config temp $perm_case failure preserved deployment and cleaned temp"
+done
+
+# Service temp permission failures must clean candidate files and staged backups.
+for perm_case in chmod chown; do
+  printf 'old-config\\n' > "$CONFIG_FILE"
+  printf 'old-service\\n' > "$SERVICE_FILE"
+  export "FAIL_SERVICE_${perm_case^^}=1"
+  if write_config_and_restart; then
+    echo "FAIL: deployment unexpectedly succeeded on service $perm_case failure" >&2
+    exit 1
+  fi
+  grep -Fxq 'old-config' "$CONFIG_FILE" || { echo "FAIL: service $perm_case failure changed old config" >&2; exit 1; }
+  grep -Fxq 'old-service' "$SERVICE_FILE" || { echo "FAIL: service $perm_case failure changed old service" >&2; exit 1; }
+  if find "$CONFIG_DIR" -maxdepth 1 \\( -name 'config.json.bak.*' -o -name '.service.*' -o -name '.config.*.json' \\) -print -quit | grep -q .; then
+    echo "FAIL: service $perm_case failure left staged files" >&2; exit 1
+  fi
+  if find "$(dirname "$SERVICE_FILE")" -maxdepth 1 -name 'xrayH-ipv6.service.*' -print -quit | grep -q .; then
+    echo "FAIL: service $perm_case failure left staged unit" >&2; exit 1
+  fi
+  unset "FAIL_SERVICE_${perm_case^^}"
+  echo "PASS: service temp $perm_case failure preserved deployment and cleaned staged files"
+done
 
 # Config backup copy failure must remove partial backup and candidate temp config.
 export FAIL_CONFIG_CP=1
