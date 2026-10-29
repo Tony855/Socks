@@ -40,7 +40,7 @@ for proto in socks http vmess; do
    (.routing.rules[0].inboundTag==["ipv4-in"])
  ' "$tmp/$proto.json" >/dev/null || fail "$proto architecture invariant"
  if [[ -n "${XRAY_BIN:-}" && -x "$XRAY_BIN" ]]; then
-   "$XRAY_BIN" run -test -config "$tmp/$proto.json" >/dev/null || fail "$proto rejected by real Xray Core"
+   "$XRAY_BIN" run -test -config "$tmp/$proto.json" || fail "$proto rejected by real Xray Core"
  fi
  pass=$((pass+1))
 done
