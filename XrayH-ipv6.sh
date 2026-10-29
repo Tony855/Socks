@@ -40,6 +40,7 @@ generate_config() {
   if [[ ( "$up" == trojan || "$up" == shadowsocks ) && -z "$pass" ]]; then die "上游密码不能为空"; return 1; fi
   if [[ ( "$up" == socks || "$up" == http ) && -n "$user" && -z "$pass" ]]; then die "填写上游用户名后必须提供密码"; return 1; fi
   if [[ "$up" == trojan && "$security" != tls ]]; then die "公网 Trojan 上游必须启用 TLS"; return 1; fi
+  if [[ "$up" == vless && "$security" != tls ]]; then die "VLESS 上游必须启用 TLS（本脚本未配置 VLESS Encryption/REALITY）"; return 1; fi
   if [[ ( "$up" == vmess || "$up" == vless || "$up" == trojan ) && "$network" != tcp && "$security" != tls ]]; then die "VMess/VLESS/Trojan 的 WS/gRPC 传输必须启用 TLS"; return 1; fi
 
   if [[ "$up" == vmess || "$up" == vless || "$up" == trojan ]]; then
