@@ -23,6 +23,13 @@ if [[ "$1" == is-active ]]; then exit 0; fi
 exit 0
 MOCK
 chmod +x "$tmp/bin/systemctl"
+cat > "$tmp/bin/mv" <<'MOCK_MV'
+#!/usr/bin/env bash
+if [[ "${FAIL_SERVICE_MV:-0}" == 1 && "${3:-}" == "${SERVICE_FILE:-}" ]]; then exit 1; fi
+exec /bin/mv "$@"
+MOCK_MV
+chmod +x "$tmp/bin/mv"
+export SERVICE_FILE
 export PATH="$tmp/bin:$PATH"
 export SYSTEMCTL_CALL_LOG="$tmp/systemctl.log"
 : > "$SYSTEMCTL_CALL_LOG"
@@ -39,6 +46,24 @@ INBOUND_USER=test
 INBOUND_PASS=test
 INBOUND_UUID=11111111-1111-4111-8111-111111111111
 EGRESS_IPV6=2001:4860:4860::1
+
+# Inject service-unit atomic-move failure; restore config and remove the staged backup.
+unset FAIL_SYSTEMCTL_ENABLE FAIL_SYSTEMCTL_DAEMON_RELOAD FAIL_SYSTEMCTL_RESTART
+export FAIL_SERVICE_MV=1
+printf 'old-config\n' > "$CONFIG_FILE"
+printf 'old-service\n' > "$SERVICE_FILE"
+if write_config_and_restart; then
+  echo 'FAIL: deployment unexpectedly succeeded when service-unit move failed' >&2
+  exit 1
+fi
+grep -Fxq 'old-config' "$CONFIG_FILE" || { echo 'FAIL: service-unit move failure did not restore config' >&2; exit 1; }
+grep -Fxq 'old-service' "$SERVICE_FILE" || { echo 'FAIL: service-unit move failure changed old service unit' >&2; exit 1; }
+if find "$CONFIG_DIR" -maxdepth 1 -name '.service.*' -print -quit | grep -q .; then
+  echo 'FAIL: service-unit move failure left a temporary service backup' >&2
+  exit 1
+fi
+echo 'PASS: service-unit move failure restored config and cleaned temporary backup'
+unset FAIL_SERVICE_MV
 
 # Inject enable failure; deployment must fail and restore both previous files.
 export FAIL_SYSTEMCTL_ENABLE=1
