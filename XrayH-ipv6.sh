@@ -13,6 +13,10 @@ log() { printf '[XrayH-ipv6] %s\n' "$*"; }
 die() { log "错误：$*" >&2; return 1; }
 valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); }
 valid_uuid() { [[ "$1" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]]; }
+detect_global_ipv6() {
+  command -v ip >/dev/null 2>&1 || return 1
+  ip -o -6 addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep -E '^[23][[:xdigit:]]*:' | head -n 1
+}
 
 resolve_xray_bin() {
   if [[ -n "$XRAY_BIN" && -x "$XRAY_BIN" ]]; then return 0; fi
@@ -23,13 +27,14 @@ resolve_xray_bin() {
 }
 
 generate_config() {
-  local ip="$INBOUND_PROTOCOL" iport="$INBOUND_PORT" iu="$INBOUND_USER" ipass="$INBOUND_PASS" iuuid="$INBOUND_UUID"
+  local ip="$INBOUND_PROTOCOL" listen="$INBOUND_LISTEN" iport="$INBOUND_PORT" iu="$INBOUND_USER" ipass="$INBOUND_PASS" iuuid="$INBOUND_UUID"
   local up="$UPSTREAM_PROTOCOL" address="$UPSTREAM_ADDRESS" port="$UPSTREAM_PORT" user="$UPSTREAM_USER" pass="$UPSTREAM_PASS"
   local uuid="$UPSTREAM_UUID" method="$UPSTREAM_METHOD" flow="$UPSTREAM_FLOW" network="$UPSTREAM_NETWORK"
   local security="$UPSTREAM_SECURITY" sni="$UPSTREAM_SNI" path="$UPSTREAM_PATH" service_name="$UPSTREAM_SERVICE_NAME" stream='{}'
 
   case "$ip" in socks|http|vmess) ;; *) die "本地入站只支持 socks/http/vmess"; return 1 ;; esac
   valid_port "$iport" || { die "本地监听端口无效"; return 1; }
+  [[ "$listen" == *:* && "$listen" =~ ^[23][[:xdigit:]:.]+$ ]] || { die "本地监听地址必须是有效格式的公网 IPv6（2000::/3）；请检查 INBOUND_LISTEN"; return 1; }
   case "$up" in socks|http|vmess|vless|trojan|shadowsocks) ;; *) die "上游只支持 socks/http/vmess/vless/trojan/shadowsocks"; return 1 ;; esac
   [[ -n "$address" ]] || { die "上游地址不能为空"; return 1; }
   valid_port "$port" || { die "上游端口无效"; return 1; }
@@ -53,11 +58,11 @@ generate_config() {
     stream="$(jq -cn --arg sni "$sni" --arg a "$address" '{security:"tls",tlsSettings:{serverName:(if $sni=="" then $a else $sni end),allowInsecure:false}}')"
   fi
 
-  jq -n --arg ip "$ip" --arg iu "$iu" --arg ipass "$ipass" --arg iuuid "$iuuid" --arg up "$up" \
+  jq -n --arg ip "$ip" --arg listen "$listen" --arg iu "$iu" --arg ipass "$ipass" --arg iuuid "$iuuid" --arg up "$up" \
     --arg address "$address" --arg user "$user" --arg pass "$pass" --arg uuid "$uuid" --arg method "$method" --arg flow "$flow" \
     --argjson iport "$iport" --argjson port "$port" --argjson stream "$stream" '
     def inbound: {
-      listen:"::",port:$iport,protocol:$ip,tag:("ipv6-in-" + ($iport|tostring)),sockopt:{v6only:true},
+      listen:$listen,port:$iport,protocol:$ip,tag:("ipv6-in-" + ($iport|tostring)),
       settings: (if $ip=="socks" then (if $iu!="" then {auth:"password",users:[{user:$iu,pass:$ipass}],udp:false} else {auth:"noauth",udp:false} end)
       elif $ip=="http" then (if $iu!="" then {accounts:[{user:$iu,pass:$ipass}],allowTransparent:false} else {allowTransparent:false} end)
       else {clients:[{id:$iuuid,alterId:0}]} end)
@@ -127,6 +132,8 @@ UNIT
 prompt_and_run() {
   local a
   INBOUND_PROTOCOL="socks"; INBOUND_PORT="21080"; INBOUND_USER=""; INBOUND_PASS=""; INBOUND_UUID=""
+  INBOUND_LISTEN="$(detect_global_ipv6 2>/dev/null || true)"
+  if [[ -z "$INBOUND_LISTEN" ]]; then read -r -p "本机公网 IPv6 监听地址（必须是 2000::/3 全局单播地址）: " INBOUND_LISTEN; else log "自动检测到 IPv6 监听地址：$INBOUND_LISTEN"; fi
   UPSTREAM_PROTOCOL="socks"; UPSTREAM_ADDRESS=""; UPSTREAM_PORT=""; UPSTREAM_USER=""; UPSTREAM_PASS=""
   UPSTREAM_UUID=""; UPSTREAM_METHOD="aes-256-gcm"; UPSTREAM_FLOW=""; UPSTREAM_NETWORK="tcp"
   UPSTREAM_SECURITY="tls"; UPSTREAM_SNI=""; UPSTREAM_PATH="/"; UPSTREAM_SERVICE_NAME=""
