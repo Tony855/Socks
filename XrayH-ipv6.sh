@@ -104,7 +104,7 @@ generate_config() {
     def inbound: {
       listen:$listen,port:$iport,protocol:$ip,tag:("ipv6-in-" + ($iport|tostring)),
       settings: (if $ip=="socks" then (if $iu!="" then {auth:"password",users:[{user:$iu,pass:$ipass}],udp:false} else {auth:"noauth",udp:false} end)
-      elif $ip=="http" then (if $iu!="" then {accounts:[{user:$iu,pass:$ipass}],allowTransparent:false} else {allowTransparent:false} end)
+      elif $ip=="http" then (if $iu!="" then {users:[{user:$iu,pass:$ipass}],allowTransparent:false} else {allowTransparent:false} end)
       else {clients:[{id:$iuuid,alterId:0}]} end)
     } + (if $ip=="vmess" then {streamSettings:{network:"ws",wsSettings:{path:"/ws"}}} else {} end);
     def outbound: {tag:"upstream-proxy",protocol:$up,sendThrough:"0.0.0.0",
