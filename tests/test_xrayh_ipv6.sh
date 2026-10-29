@@ -35,7 +35,7 @@ for proto in socks http vmess; do
    (.outbounds[0].protocol=="freedom") and
    (.outbounds[0].tag=="direct-ipv6") and
    (.outbounds[0].sendThrough=="2001:4860:4860::8888") and
-   (.outbounds[0].settings.domainStrategy=="UseIPv6") and
+   (.outbounds[0].sockopt.domainStrategy=="UseIPv6") and
    (.routing.rules[0].outboundTag=="direct-ipv6") and
    (.routing.rules[0].inboundTag==["ipv4-in"])
  ' "$tmp/$proto.json" >/dev/null || fail "$proto architecture invariant"
