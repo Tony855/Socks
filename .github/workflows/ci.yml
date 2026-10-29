@@ -42,5 +42,14 @@ jobs:
         run: bash tests/test_public_ip.sh Xraysocks-DFauth.sh
       - name: Runtime config merge tests
         run: bash tests/test_runtime_config.sh Xraysocks-DFauth.sh
+      - name: Download Xray core for real config validation
+        shell: bash
+        run: |
+          url="$(curl -fsSL https://api.github.com/repos/XTLS/Xray-core/releases/latest | jq -r '.assets[] | select(.name == "Xray-linux-64.zip") | .browser_download_url' | head -n 1)"
+          test -n "$url"
+          curl -fsSL "$url" -o /tmp/xray-linux-64.zip
+          unzip -p /tmp/xray-linux-64.zip xray > /tmp/xray-core
+          chmod 0755 /tmp/xray-core
+          echo "XRAY_BIN=/tmp/xray-core" >> "$GITHUB_ENV"
       - name: XrayH IPv6 and multi-protocol tests
         run: bash tests/test_xrayh_ipv6.sh XrayH-ipv6.sh
