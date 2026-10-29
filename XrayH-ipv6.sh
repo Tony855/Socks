@@ -13,6 +13,24 @@ log() { printf '[XrayH-ipv6] %s\n' "$*"; }
 die() { log "错误：$*" >&2; return 1; }
 valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); }
 valid_uuid() { [[ "$1" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]]; }
+valid_local_global_ipv6() {
+  local addr="$1"
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 - "$addr" <<'PYIPV6'
+import ipaddress, sys, subprocess
+try:
+    ip = ipaddress.IPv6Address(sys.argv[1])
+    if not ip.is_global or ip.is_multicast or ip.is_loopback or ip.is_link_local or ip.is_unspecified:
+        raise ValueError("not global unicast")
+    raw = subprocess.check_output(["ip", "-o", "-6", "addr", "show", "scope", "global"], text=True)
+    assigned = {line.split()[3].split("/")[0].split("%")[0] for line in raw.splitlines() if len(line.split()) > 3}
+    if str(ip) not in assigned:
+        raise ValueError("address not assigned to this host")
+except Exception as exc:
+    print(f"IPv6 地址无效或未配置在本机：{exc}", file=sys.stderr)
+    sys.exit(1)
+PYIPV6
+}
 detect_global_ipv6() {
   command -v ip >/dev/null 2>&1 || return 1
   ip -o -6 addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep -E '^[23][[:xdigit:]]*:' | head -n 1
@@ -34,13 +52,17 @@ generate_config() {
 
   case "$ip" in socks|http|vmess) ;; *) die "本地入站只支持 socks/http/vmess"; return 1 ;; esac
   valid_port "$iport" || { die "本地监听端口无效"; return 1; }
-  [[ "$listen" == *:* && "$listen" =~ ^[23][[:xdigit:]:.]+$ ]] || { die "本地监听地址必须是有效格式的公网 IPv6（2000::/3）；请检查 INBOUND_LISTEN"; return 1; }
+  valid_local_global_ipv6 "$listen" || { die "监听地址必须是已配置在本机网卡上的公网全局 IPv6 地址"; return 1; }
   case "$up" in socks|http|vmess|vless|trojan|shadowsocks) ;; *) die "上游只支持 socks/http/vmess/vless/trojan/shadowsocks"; return 1 ;; esac
   [[ -n "$address" ]] || { die "上游地址不能为空"; return 1; }
   valid_port "$port" || { die "上游端口无效"; return 1; }
   [[ "$network" == tcp || "$network" == ws || "$network" == grpc ]] || { die "上游传输只支持 tcp/ws/grpc"; return 1; }
   [[ "$security" == none || "$security" == tls ]] || { die "上游安全参数无效"; return 1; }
   if [[ "$ip" == vmess ]] && ! valid_uuid "$iuuid"; then die "本地 VMess UUID 无效"; return 1; fi
+  if [[ ( "$ip" == socks || "$ip" == http ) && ( -z "$iu" || -z "$ipass" ) ]]; then
+    die "公网 IPv6 入站必须设置用户名和密码，禁止创建无认证的公开代理"
+    return 1
+  fi
   if [[ "$up" == vmess || "$up" == vless ]] && ! valid_uuid "$uuid"; then die "上游 VMess/VLESS UUID 无效"; return 1; fi
   if [[ ( "$up" == trojan || "$up" == shadowsocks ) && -z "$pass" ]]; then die "上游密码不能为空"; return 1; fi
   if [[ ( "$up" == socks || "$up" == http ) && -n "$user" && -z "$pass" ]]; then die "填写上游用户名后必须提供密码"; return 1; fi
