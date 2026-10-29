@@ -54,7 +54,7 @@ generate_config() {
       ws) stream="$(jq -cn --arg sec "$security" --arg sni "$sni" --arg a "$address" --arg p "$path" '{network:"ws",security:$sec,wsSettings:{path:$p}} + (if $sec=="tls" then {tlsSettings:{serverName:(if $sni=="" then $a else $sni end),allowInsecure:false}} else {} end)')" ;;
       grpc) stream="$(jq -cn --arg sec "$security" --arg sni "$sni" --arg a "$address" --arg n "$service_name" '{network:"grpc",security:$sec,grpcSettings:{serviceName:$n}} + (if $sec=="tls" then {tlsSettings:{serverName:(if $sni=="" then $a else $sni end),allowInsecure:false}} else {} end)')" ;;
     esac
-  elif [[ "$up" == http && "$security" == tls ]]; then
+  elif [[ ( "$up" == http || "$up" == socks ) && "$security" == tls ]]; then
     stream="$(jq -cn --arg sni "$sni" --arg a "$address" '{security:"tls",tlsSettings:{serverName:(if $sni=="" then $a else $sni end),allowInsecure:false}}')"
   fi
 
@@ -154,7 +154,7 @@ prompt_and_run() {
     socks|http)
       read -r -p "上游用户名（无认证留空）: " UPSTREAM_USER
       if [[ -n "$UPSTREAM_USER" ]]; then read -r -s -p "上游密码: " UPSTREAM_PASS; printf '\n'; fi
-      if [[ "$UPSTREAM_PROTOCOL" == http ]]; then read -r -p "HTTP 上游启用 TLS? (y/N): " a; [[ "$a" =~ ^[Yy]$ ]] && UPSTREAM_SECURITY="tls" || UPSTREAM_SECURITY="none"; else UPSTREAM_SECURITY="none"; fi ;;
+      read -r -p "上游启用 TLS? (y/N；若上游未配置 TLS 服务端请选 N): " a; [[ "$a" =~ ^[Yy]$ ]] && UPSTREAM_SECURITY="tls" || UPSTREAM_SECURITY="none" ;;
     vmess|vless)
       read -r -p "上游 UUID: " UPSTREAM_UUID
       if [[ "$UPSTREAM_PROTOCOL" == vless ]]; then read -r -p "VLESS flow（通常留空）: " UPSTREAM_FLOW; fi ;;
