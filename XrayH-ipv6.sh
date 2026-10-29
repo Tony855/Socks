@@ -69,6 +69,7 @@ generate_config() {
   case "$up" in socks|http|vmess|vless|trojan|shadowsocks) ;; *) die "上游只支持 socks/http/vmess/vless/trojan/shadowsocks"; return 1 ;; esac
   valid_ipv4_literal "$address" || { die "上游入口必须填写 IPv4 地址；本机 IPv4 仅用于连接上游，不作为客户端代理入口"; return 1; }
   valid_port "$port" || { die "上游端口无效"; return 1; }
+  iport=$((10#$iport)); port=$((10#$port))
   [[ "$network" == tcp || "$network" == ws || "$network" == grpc ]] || { die "上游传输只支持 tcp/ws/grpc"; return 1; }
   [[ "$security" == none || "$security" == tls ]] || { die "上游安全参数无效"; return 1; }
   if [[ "$ip" == vmess ]] && ! valid_uuid "$iuuid"; then die "本地 VMess UUID 无效"; return 1; fi
@@ -78,7 +79,11 @@ generate_config() {
   fi
   if [[ "$up" == vmess || "$up" == vless ]] && ! valid_uuid "$uuid"; then die "上游 VMess/VLESS UUID 无效"; return 1; fi
   if [[ ( "$up" == trojan || "$up" == shadowsocks ) && -z "$pass" ]]; then die "上游密码不能为空"; return 1; fi
-  if [[ ( "$up" == socks || "$up" == http ) && -n "$user" && -z "$pass" ]]; then die "填写上游用户名后必须提供密码"; return 1; fi
+  if [[ "$up" == socks || "$up" == http ]]; then
+    if [[ -n "$user" && -z "$pass" ]]; then die "填写上游用户名后必须提供密码"; return 1; fi
+    if [[ -z "$user" && -n "$pass" ]]; then die "填写上游密码时必须同时提供用户名"; return 1; fi
+  fi
+  if [[ "$up" == shadowsocks && -z "$method" ]]; then die "Shadowsocks 加密方法不能为空"; return 1; fi
   if [[ "$up" == trojan && "$security" != tls ]]; then die "公网 Trojan 上游必须启用 TLS"; return 1; fi
   if [[ "$up" == vless && "$security" != tls ]]; then die "VLESS 上游必须启用 TLS（本脚本未配置 VLESS Encryption/REALITY）"; return 1; fi
   if [[ ( "$up" == vmess || "$up" == vless || "$up" == trojan ) && "$network" != tcp && "$security" != tls ]]; then die "VMess/VLESS/Trojan 的 WS/gRPC 传输必须启用 TLS"; return 1; fi
@@ -120,7 +125,7 @@ write_config_and_restart() {
   command -v jq >/dev/null 2>&1 || { die "缺少 jq"; return 1; }
   resolve_xray_bin || return 1
   valid_local_global_ipv6 "$INBOUND_LISTEN" || { die "监听地址必须是已配置在本机网卡上的公网全局 IPv6 地址"; return 1; }
-  local temp backup="" group
+  local temp backup="" group service_temp="" service_backup="" had_service=0
   group="$(id -gn nobody 2>/dev/null || id -gn)"
   install -d -o root -g "$group" -m 0750 "$CONFIG_DIR"
   install -d -o nobody -g "$group" -m 0750 "$LOG_DIR"
@@ -132,9 +137,16 @@ write_config_and_restart() {
   chmod 0640 "$temp"
   if ! "$XRAY_BIN" run -test -config "$temp"; then rm -f "$temp"; die "Xray 配置校验失败；现有配置未改动"; return 1; fi
   if [[ -f "$CONFIG_FILE" ]]; then backup="$CONFIG_FILE.bak.$(date +%Y%m%d_%H%M%S)"; cp -a "$CONFIG_FILE" "$backup" || { rm -f "$temp"; die "备份旧配置失败"; return 1; }; fi
-  install -o root -g "$group" -m 0640 "$temp" "$CONFIG_FILE"
-  rm -f "$temp"
-  cat > "$SERVICE_FILE" <<UNIT
+  chown root:"$group" "$temp"
+  chmod 0640 "$temp"
+  mv -f "$temp" "$CONFIG_FILE"
+  if [[ -f "$SERVICE_FILE" ]]; then
+    service_backup="$(mktemp "$CONFIG_DIR/.service.XXXXXX")"
+    cp -a "$SERVICE_FILE" "$service_backup" || { die "备份旧服务文件失败"; return 1; }
+    had_service=1
+  fi
+  service_temp="$(mktemp "${SERVICE_FILE}.XXXXXX")"
+  cat > "$service_temp" <<UNIT
 [Unit]
 Description=XrayH IPv6 upstream relay
 Wants=network-online.target
@@ -155,13 +167,31 @@ ReadWritePaths=$LOG_DIR
 [Install]
 WantedBy=multi-user.target
 UNIT
+  chmod 0644 "$service_temp"
+  mv -f "$service_temp" "$SERVICE_FILE"
   systemctl daemon-reload
   systemctl enable xrayH-ipv6.service
   if ! systemctl restart xrayH-ipv6.service || ! systemctl is-active --quiet xrayH-ipv6.service; then
-    log "服务启动失败；查看 journalctl -u xrayH-ipv6.service"
-    if [[ -n "$backup" ]]; then cp -a "$backup" "$CONFIG_FILE"; systemctl restart xrayH-ipv6.service || true; else rm -f "$CONFIG_FILE"; fi
+    log "服务启动失败；执行配置和服务文件回滚，查看 journalctl -u xrayH-ipv6.service"
+    if [[ -n "$backup" ]]; then
+      local restore_config
+      restore_config="$(mktemp "$CONFIG_DIR/.restore-config.XXXXXX")"
+      cp -a "$backup" "$restore_config" && mv -f "$restore_config" "$CONFIG_FILE"
+    else
+      rm -f "$CONFIG_FILE"
+    fi
+    if (( had_service )); then
+      cp -a "$service_backup" "$SERVICE_FILE"
+    else
+      rm -f "$SERVICE_FILE"
+      systemctl disable xrayH-ipv6.service >/dev/null 2>&1 || true
+    fi
+    systemctl daemon-reload
+    systemctl restart xrayH-ipv6.service || true
+    [[ -n "$service_backup" ]] && rm -f "$service_backup"
     return 1
   fi
+  [[ -n "$service_backup" ]] && rm -f "$service_backup"
   log "配置已通过 Xray -test 并启动：$CONFIG_FILE"
 }
 
@@ -176,8 +206,8 @@ prompt_and_run() {
   read -r -p "IPv6 入站协议 (socks/http/vmess，默认 vmess): " a; [[ -n "$a" ]] && INBOUND_PROTOCOL="$a"
   read -r -p "IPv6 入站端口 (默认 21080): " a; [[ -n "$a" ]] && INBOUND_PORT="$a"
   if [[ "$INBOUND_PROTOCOL" == socks || "$INBOUND_PROTOCOL" == http ]]; then
-    read -r -p "本地入站用户名（留空表示无认证）: " INBOUND_USER
-    if [[ -n "$INBOUND_USER" ]]; then read -r -s -p "本地入站密码: " INBOUND_PASS; printf '\n'; fi
+    read -r -p "本地入站用户名（必填）: " INBOUND_USER
+    if [[ -n "$INBOUND_USER" ]]; then read -r -s -p "本地入站密码（必填）: " INBOUND_PASS; printf '\n'; fi
   elif [[ "$INBOUND_PROTOCOL" == vmess ]]; then
     read -r -p "本地 VMess UUID（留空随机生成）: " INBOUND_UUID
     [[ -n "$INBOUND_UUID" ]] || INBOUND_UUID="$(cat /proc/sys/kernel/random/uuid)"
