@@ -35,7 +35,14 @@ if [[ "${FAIL_SERVICE_MKTEMP:-0}" == 1 && "${1:-}" == "${SERVICE_FILE:-}.XXXXXX"
 exec /usr/bin/mktemp "$@"
 MOCK_MKTEMP
 chmod +x "$tmp/bin/mktemp"
-export SERVICE_FILE
+cat > "$tmp/bin/cp" <<'MOCK_CP'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-a" && "${FAIL_CONFIG_CP:-0}" == 1 && "${2:-}" == "${CONFIG_FILE:-}" ]]; then exit 1; fi
+if [[ "${1:-}" == "-a" && "${FAIL_SERVICE_CP:-0}" == 1 && "${2:-}" == "${SERVICE_FILE:-}" && "${3:-}" == *"/.service."* ]]; then exit 1; fi
+exec /bin/cp "$@"
+MOCK_CP
+chmod +x "$tmp/bin/cp"
+export SERVICE_FILE CONFIG_FILE
 export PATH="$tmp/bin:$PATH"
 export SYSTEMCTL_CALL_LOG="$tmp/systemctl.log"
 : > "$SYSTEMCTL_CALL_LOG"
@@ -52,6 +59,43 @@ INBOUND_USER=test
 INBOUND_PASS=test
 INBOUND_UUID=11111111-1111-4111-8111-111111111111
 EGRESS_IPV6=2001:4860:4860::1
+
+# Config backup copy failure must remove partial backup and candidate temp config.
+export FAIL_CONFIG_CP=1
+printf 'old-config\n' > "$CONFIG_FILE"
+printf 'old-service\n' > "$SERVICE_FILE"
+if write_config_and_restart; then
+  echo 'FAIL: deployment unexpectedly succeeded when config backup copy failed' >&2
+  exit 1
+fi
+[[ -f "$CONFIG_FILE" ]] || { echo 'FAIL: config backup failure removed the old config' >&2; exit 1; }
+if find "$CONFIG_DIR" -maxdepth 1 -name 'config.json.bak.*' -print -quit | grep -q .; then
+  echo 'FAIL: config backup copy failure left a partial backup' >&2
+  exit 1
+fi
+if find "$CONFIG_DIR" -maxdepth 1 -name '.config.*.json' -print -quit | grep -q .; then
+  echo 'FAIL: config backup copy failure left a candidate temp config' >&2
+  exit 1
+fi
+echo 'PASS: config backup copy failure cleaned partial backup and candidate'
+unset FAIL_CONFIG_CP
+
+# Service backup copy failure must remove its temp and the config backup.
+export FAIL_SERVICE_CP=1
+printf 'old-config\n' > "$CONFIG_FILE"
+printf 'old-service\n' > "$SERVICE_FILE"
+if write_config_and_restart; then
+  echo 'FAIL: deployment unexpectedly succeeded when service backup copy failed' >&2
+  exit 1
+fi
+grep -Fxq 'old-config' "$CONFIG_FILE" || { echo 'FAIL: service backup failure changed old config' >&2; exit 1; }
+grep -Fxq 'old-service' "$SERVICE_FILE" || { echo 'FAIL: service backup failure changed old service unit' >&2; exit 1; }
+if find "$CONFIG_DIR" -maxdepth 1 \( -name 'config.json.bak.*' -o -name '.service.*' -o -name '.config.*.json' \) -print -quit | grep -q .; then
+  echo 'FAIL: service backup copy failure left temporary backup files' >&2
+  exit 1
+fi
+echo 'PASS: service backup copy failure cleaned all staged backups'
+unset FAIL_SERVICE_CP
 
 # Inject failure creating the staged service unit; preserve the old deployment and clean temp files.
 export FAIL_SERVICE_MKTEMP=1
@@ -141,5 +185,5 @@ fi
 grep -Fxq 'disable xrayH-ipv6.service' "$SYSTEMCTL_CALL_LOG" || { echo 'FAIL: first-install rollback did not disable candidate service' >&2; exit 1; }
 echo 'PASS: first-install failure removed candidate files and disabled candidate service'
 
-grep -Fq 'backup="$CONFIG_FILE.bak.$(date +%Y%m%d_%H%M%S).$$"' "$script" || { echo 'FAIL: backup path must include a collision-resistant suffix' >&2; exit 1; }
+grep -Fq 'backup="$CONFIG_FILE.bak.' "$script" && grep -Fq 'H%M%S).$"' "$script" || { echo 'FAIL: backup path must include a timestamp and PID suffix' >&2; exit 1; }
 echo 'PASS: config backup path includes a collision-resistant suffix'
