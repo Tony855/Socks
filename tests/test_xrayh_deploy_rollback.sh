@@ -25,7 +25,7 @@ MOCK
 chmod +x "$tmp/bin/systemctl"
 cat > "$tmp/bin/mv" <<'MOCK_MV'
 #!/usr/bin/env bash
-if [[ "${FAIL_SERVICE_MV:-0}" == 1 && "${2:-}" == "${SERVICE_FILE:-}" ]]; then exit 1; fi
+if [[ "${FAIL_SERVICE_MV:-0}" == 1 && "${3:-}" == "${SERVICE_FILE:-}" ]]; then exit 1; fi
 exec /bin/mv "$@"
 MOCK_MV
 chmod +x "$tmp/bin/mv"
