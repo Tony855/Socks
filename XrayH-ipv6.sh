@@ -106,7 +106,7 @@ write_config_and_restart() {
  if ! generate_config > "$temp"; then rm -f "$temp"; return 1; fi
  chown root:"$group" "$temp"; chmod 0640 "$temp"
  if ! "$XRAY_BIN" run -test -config "$temp"; then rm -f "$temp"; die "Xray 配置校验失败；现有配置未改动"; return 1; fi
- if [[ -f "$CONFIG_FILE" ]]; then backup="$CONFIG_FILE.bak.$(date +%Y%m%d_%H%M%S)"; cp -a "$CONFIG_FILE" "$backup" || { rm -f "$temp"; die "备份旧配置失败"; return 1; }; fi
+ if [[ -f "$CONFIG_FILE" ]]; then backup="$CONFIG_FILE.bak.$(date +%Y%m%d_%H%M%S).$"; cp -a "$CONFIG_FILE" "$backup" || { rm -f "$temp"; die "备份旧配置失败"; return 1; }; fi
  if [[ -f "$SERVICE_FILE" ]]; then service_backup="$(mktemp "$CONFIG_DIR/.service.XXXXXX")"; cp -a "$SERVICE_FILE" "$service_backup" || { rm -f "$temp" "$service_backup"; return 1; }; had_service=1; fi
  service_temp="$(mktemp "${SERVICE_FILE}.XXXXXX")"
  cat > "$service_temp" <<UNIT
