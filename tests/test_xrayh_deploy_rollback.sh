@@ -204,6 +204,8 @@ find "$CONFIG_DIR" -maxdepth 1 -name 'config.json.bak.*' -print -quit | grep -q 
 echo 'PASS: failed restoration is reported and recovery backup is retained'
 unset FAIL_SERVICE_MV FAIL_CONFIG_RESTORE
 rm -f "$CONFIG_DIR"/config.json.bak.*
+printf 'old-config\n' > "$CONFIG_FILE"
+printf 'old-service\n' > "$SERVICE_FILE"
 
 # Inject enable failure; deployment must fail and restore both previous files.
 export FAIL_SYSTEMCTL_ENABLE=1
