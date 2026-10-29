@@ -50,8 +50,8 @@ EGRESS_IPV6=2001:4860:4860::1
 # Inject service-unit atomic-move failure; restore config and remove the staged backup.
 unset FAIL_SYSTEMCTL_ENABLE FAIL_SYSTEMCTL_DAEMON_RELOAD FAIL_SYSTEMCTL_RESTART
 export FAIL_SERVICE_MV=1
-printf 'old-config\\n' > "$CONFIG_FILE"
-printf 'old-service\\n' > "$SERVICE_FILE"
+printf 'old-config\n' > "$CONFIG_FILE"
+printf 'old-service\n' > "$SERVICE_FILE"
 if write_config_and_restart; then
   echo 'FAIL: deployment unexpectedly succeeded when service-unit move failed' >&2
   exit 1
