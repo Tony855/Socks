@@ -79,5 +79,5 @@ grep -Fxq 'old-config' "$CONFIG_FILE" || { echo 'FAIL: restart failure did not r
 grep -Fxq 'old-service' "$SERVICE_FILE" || { echo 'FAIL: restart failure did not restore service unit' >&2; exit 1; }
 echo 'PASS: mocked restart failure restored prior config and service unit'
 
-grep -Fq 'backup="$CONFIG_FILE.bak.$(date +%Y%m%d_%H%M%S).$"' "$script" || { echo 'FAIL: backup path must include a collision-resistant suffix' >&2; exit 1; }
+grep -Fq 'backup="$CONFIG_FILE.bak.$(date +%Y%m%d_%H%M%S).$$"' "$script" || { echo 'FAIL: backup path must include a collision-resistant suffix' >&2; exit 1; }
 echo 'PASS: config backup path includes a collision-resistant suffix'
