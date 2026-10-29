@@ -108,7 +108,12 @@ write_config_and_restart() {
  if ! "$XRAY_BIN" run -test -config "$temp"; then rm -f "$temp"; die "Xray 配置校验失败；现有配置未改动"; return 1; fi
  if [[ -f "$CONFIG_FILE" ]]; then backup="$CONFIG_FILE.bak.$(date +%Y%m%d_%H%M%S).$$"; cp -a "$CONFIG_FILE" "$backup" || { rm -f "$temp"; die "备份旧配置失败"; return 1; }; fi
  if [[ -f "$SERVICE_FILE" ]]; then service_backup="$(mktemp "$CONFIG_DIR/.service.XXXXXX")"; cp -a "$SERVICE_FILE" "$service_backup" || { rm -f "$temp" "$service_backup"; return 1; }; had_service=1; fi
- service_temp="$(mktemp "${SERVICE_FILE}.XXXXXX")"
+ if ! service_temp="$(mktemp "${SERVICE_FILE}.XXXXXX")"; then
+   rm -f "$temp"
+   [[ -n "$service_backup" ]] && rm -f "$service_backup"
+   die "创建临时服务文件失败；现有配置未改动"
+   return 1
+ fi
  cat > "$service_temp" <<UNIT
 [Unit]
 Description=XrayH IPv4 inbound to direct IPv6 egress
