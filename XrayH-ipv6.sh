@@ -134,7 +134,9 @@ UNIT
  mv -f "$temp" "$CONFIG_FILE"
  if ! mv -f "$service_temp" "$SERVICE_FILE"; then
    if [[ -n "$backup" ]]; then cp -a "$backup" "$CONFIG_FILE"; else rm -f "$CONFIG_FILE"; fi
-   rm -f "$service_temp"; return 1
+   rm -f "$service_temp"
+   [[ -n "$service_backup" ]] && rm -f "$service_backup"
+   return 1
  fi
  # Roll back both files if any systemd operation fails; never leave a failed
  # candidate unit/config installed after daemon-reload, enable, or restart errors.
