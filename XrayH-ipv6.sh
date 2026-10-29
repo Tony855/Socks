@@ -104,7 +104,11 @@ write_config_and_restart() {
  chown nobody:"$group" "$LOG_DIR/access.log" "$LOG_DIR/error.log"; chmod 0640 "$LOG_DIR/access.log" "$LOG_DIR/error.log"
  temp="$(mktemp "$CONFIG_DIR/.config.XXXXXX.json")"
  if ! generate_config > "$temp"; then rm -f "$temp"; return 1; fi
- chown root:"$group" "$temp"; chmod 0640 "$temp"
+ if ! chown root:"$group" "$temp" || ! chmod 0640 "$temp"; then
+   rm -f "$temp"
+   die "设置临时配置文件权限失败；现有配置未改动"
+   return 1
+ fi
  if ! "$XRAY_BIN" run -test -config "$temp"; then rm -f "$temp"; die "Xray 配置校验失败；现有配置未改动"; return 1; fi
  if [[ -f "$CONFIG_FILE" ]]; then backup="$CONFIG_FILE.bak.$(date +%Y%m%d_%H%M%S).$"; cp -a "$CONFIG_FILE" "$backup" || { rm -f "$temp" "$backup"; die "备份旧配置失败"; return 1; }; fi
  if [[ -f "$SERVICE_FILE" ]]; then service_backup="$(mktemp "$CONFIG_DIR/.service.XXXXXX")"; cp -a "$SERVICE_FILE" "$service_backup" || { rm -f "$temp" "$service_backup" "$backup"; die "备份旧服务文件失败"; return 1; }; had_service=1; fi
@@ -135,7 +139,13 @@ ReadWritePaths=$LOG_DIR
 [Install]
 WantedBy=multi-user.target
 UNIT
- chmod 0644 "$service_temp"; chown root:root "$service_temp"
+ if ! chmod 0644 "$service_temp" || ! chown root:root "$service_temp"; then
+   rm -f "$temp" "$service_temp"
+   [[ -n "$service_backup" ]] && rm -f "$service_backup"
+   [[ -n "$backup" ]] && rm -f "$backup"
+   die "设置临时服务文件权限或所有权失败；现有配置未改动"
+   return 1
+ fi
  mv -f "$temp" "$CONFIG_FILE"
  if ! mv -f "$service_temp" "$SERVICE_FILE"; then
    if [[ -n "$backup" ]]; then cp -a "$backup" "$CONFIG_FILE"; else rm -f "$CONFIG_FILE"; fi
