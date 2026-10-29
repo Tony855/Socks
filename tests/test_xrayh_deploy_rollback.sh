@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+script="${1:?usage: test_xrayh_deploy_rollback.sh /path/to/XrayH-ipv6.sh}"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+source "$script"
+
+# Run the actual deployment function against temporary paths and mocked systemd.
+CONFIG_DIR="$tmp/etc/xrayH-ipv6"
+CONFIG_FILE="$CONFIG_DIR/config.json"
+SERVICE_FILE="$tmp/systemd/xrayH-ipv6.service"
+LOG_DIR="$tmp/log/xrayH-ipv6"
+mkdir -p "$CONFIG_DIR" "$(dirname "$SERVICE_FILE")" "$tmp/bin"
+printf 'old-config\n' > "$CONFIG_FILE"
+printf 'old-service\n' > "$SERVICE_FILE"
+cat > "$tmp/bin/systemctl" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$SYSTEMCTL_CALL_LOG"
+if [[ "$1" == enable && "${FAIL_SYSTEMCTL_ENABLE:-0}" == 1 ]]; then exit 1; fi
+if [[ "$1" == restart && "${FAIL_SYSTEMCTL_RESTART:-0}" == 1 ]]; then exit 1; fi
+if [[ "$1" == is-active ]]; then exit 0; fi
+exit 0
+MOCK
+chmod +x "$tmp/bin/systemctl"
+export PATH="$tmp/bin:$PATH"
+export SYSTEMCTL_CALL_LOG="$tmp/systemctl.log"
+: > "$SYSTEMCTL_CALL_LOG"
+
+# Bypass only host-specific address discovery and the real Xray binary.
+is_local_ipv4() { return 0; }
+is_local_ipv6() { return 0; }
+resolve_xray_bin() { XRAY_BIN="$tmp/fake-xray"; printf '#!/usr/bin/env bash\nexit 0\n' > "$XRAY_BIN"; chmod +x "$XRAY_BIN"; }
+generate_config() { printf '{"candidate":"new-config"}\n'; }
+INBOUND_PROTOCOL=socks
+INBOUND_IPV4=203.0.113.10
+INBOUND_PORT=21080
+INBOUND_USER=test
+INBOUND_PASS=test
+INBOUND_UUID=11111111-1111-4111-8111-111111111111
+EGRESS_IPV6=2001:4860:4860::1
+
+# Inject enable failure; deployment must fail and restore both previous files.
+export FAIL_SYSTEMCTL_ENABLE=1
+if write_config_and_restart; then
+  echo 'FAIL: deployment unexpectedly succeeded when systemctl enable failed' >&2
+  exit 1
+fi
+grep -Fxq 'old-config' "$CONFIG_FILE" || { echo 'FAIL: prior config was not restored' >&2; exit 1; }
+grep -Fxq 'old-service' "$SERVICE_FILE" || { echo 'FAIL: prior service unit was not restored' >&2; exit 1; }
+grep -Fxq 'daemon-reload' "$SYSTEMCTL_CALL_LOG" || { echo 'FAIL: rollback did not reload systemd' >&2; exit 1; }
+grep -Fxq 'restart xrayH-ipv6.service' "$SYSTEMCTL_CALL_LOG" || { echo 'FAIL: rollback did not restart previous service' >&2; exit 1; }
+
+echo 'PASS: mocked systemd enable failure restored prior config and service unit'
