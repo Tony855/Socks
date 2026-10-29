@@ -103,7 +103,7 @@ for perm_case in chmod chown; do
   fi
   grep -Fxq 'old-config' "$CONFIG_FILE" || { echo "FAIL: service $perm_case failure changed old config" >&2; exit 1; }
   grep -Fxq 'old-service' "$SERVICE_FILE" || { echo "FAIL: service $perm_case failure changed old service" >&2; exit 1; }
-  if find "$CONFIG_DIR" -maxdepth 1 \\( -name 'config.json.bak.*' -o -name '.service.*' -o -name '.config.*.json' \\) -print -quit | grep -q .; then
+  if find "$CONFIG_DIR" -maxdepth 1 \( -name 'config.json.bak.*' -o -name '.service.*' -o -name '.config.*.json' \) -print -quit | grep -q .; then
     echo "FAIL: service $perm_case failure left staged files" >&2; exit 1
   fi
   if find "$(dirname "$SERVICE_FILE")" -maxdepth 1 -name 'xrayH-ipv6.service.*' -print -quit | grep -q .; then
