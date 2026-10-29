@@ -12,6 +12,19 @@ XRAY_BIN="$(printenv XRAY_BIN 2>/dev/null || true)"
 log() { printf '[XrayH-ipv6] %s\n' "$*"; }
 die() { log "错误：$*" >&2; return 1; }
 valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); }
+valid_ipv4_literal() {
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 - "$1" <<'PYIPV4'
+import ipaddress, sys
+try:
+    ip = ipaddress.IPv4Address(sys.argv[1])
+    if ip.is_unspecified or ip.is_multicast or ip.is_loopback or ip.is_link_local:
+        raise ValueError("not a usable upstream address")
+except Exception as exc:
+    print(f"上游地址必须是可用的 IPv4 地址：{exc}", file=sys.stderr)
+    sys.exit(1)
+PYIPV4
+}
 valid_uuid() { [[ "$1" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]]; }
 valid_global_ipv6_literal() {
   command -v python3 >/dev/null 2>&1 || return 1
@@ -54,7 +67,7 @@ generate_config() {
   valid_port "$iport" || { die "本地监听端口无效"; return 1; }
   valid_global_ipv6_literal "$listen" || { die "监听地址必须是有效的公网全局 IPv6 地址"; return 1; }
   case "$up" in socks|http|vmess|vless|trojan|shadowsocks) ;; *) die "上游只支持 socks/http/vmess/vless/trojan/shadowsocks"; return 1 ;; esac
-  [[ -n "$address" ]] || { die "上游地址不能为空"; return 1; }
+  valid_ipv4_literal "$address" || { die "上游入口必须填写 IPv4 地址；本机 IPv4 仅用于连接上游，不作为客户端代理入口"; return 1; }
   valid_port "$port" || { die "上游端口无效"; return 1; }
   [[ "$network" == tcp || "$network" == ws || "$network" == grpc ]] || { die "上游传输只支持 tcp/ws/grpc"; return 1; }
   [[ "$security" == none || "$security" == tls ]] || { die "上游安全参数无效"; return 1; }
@@ -89,7 +102,7 @@ generate_config() {
       elif $ip=="http" then (if $iu!="" then {accounts:[{user:$iu,pass:$ipass}],allowTransparent:false} else {allowTransparent:false} end)
       else {clients:[{id:$iuuid,alterId:0}]} end)
     } + (if $ip=="vmess" then {streamSettings:{network:"ws",wsSettings:{path:"/ws"}}} else {} end);
-    def outbound: {tag:"upstream-proxy",protocol:$up,
+    def outbound: {tag:"upstream-proxy",protocol:$up,sendThrough:"0.0.0.0",
       settings: (if $up=="socks" then {address:$address,port:$port} + (if $user!="" then {user:$user,pass:$pass} else {} end)
       elif $up=="http" then {address:$address,port:$port} + (if $user!="" then {user:$user,pass:$pass} else {} end)
       elif $up=="vmess" then {vnext:[{address:$address,port:$port,users:[{id:$uuid,alterId:0,security:"auto"}]}]}
@@ -171,7 +184,7 @@ prompt_and_run() {
   fi
   printf '上游支持：SOCKS5 / HTTP / VMess / VLESS / Trojan / Shadowsocks\n'
   read -r -p "上游协议: " UPSTREAM_PROTOCOL; UPSTREAM_PROTOCOL="$(printf '%s' "$UPSTREAM_PROTOCOL" | tr '[:upper:]' '[:lower:]')"
-  read -r -p "上游服务器地址（IPv4/IPv6/域名）: " UPSTREAM_ADDRESS
+  read -r -p "上游代理服务器公网 IPv4 地址（必填）: " UPSTREAM_ADDRESS
   read -r -p "上游服务器端口: " UPSTREAM_PORT
   case "$UPSTREAM_PROTOCOL" in
     socks|http)
