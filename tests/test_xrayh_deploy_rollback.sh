@@ -76,8 +76,8 @@ EGRESS_IPV6=2001:4860:4860::1
 
 # Config temp permission failures must leave the old deployment untouched and clean candidate files.
 for perm_case in chown chmod; do
-  printf 'old-config\\n' > "$CONFIG_FILE"
-  printf 'old-service\\n' > "$SERVICE_FILE"
+  printf '%s\n' old-config > "$CONFIG_FILE"
+  printf '%s\n' old-service > "$SERVICE_FILE"
   export "FAIL_CONFIG_${perm_case^^}=1"
   if write_config_and_restart; then
     echo "FAIL: deployment unexpectedly succeeded on config $perm_case failure" >&2
@@ -94,8 +94,8 @@ done
 
 # Service temp permission failures must clean candidate files and staged backups.
 for perm_case in chmod chown; do
-  printf 'old-config\\n' > "$CONFIG_FILE"
-  printf 'old-service\\n' > "$SERVICE_FILE"
+  printf '%s\n' old-config > "$CONFIG_FILE"
+  printf '%s\n' old-service > "$SERVICE_FILE"
   export "FAIL_SERVICE_${perm_case^^}=1"
   if write_config_and_restart; then
     echo "FAIL: deployment unexpectedly succeeded on service $perm_case failure" >&2
