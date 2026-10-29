@@ -105,7 +105,7 @@ done
 INBOUND_PROTOCOL=http; INBOUND_USER=http-user; INBOUND_PASS=http-pass
 UPSTREAM_PROTOCOL=socks; UPSTREAM_NETWORK=tcp; UPSTREAM_SECURITY=none
 generate_config > "$tmp/inbound-http.json" || fail 'HTTP inbound generation'
-jq -e '.inbounds[0].settings.accounts[0]=={user:"http-user",pass:"http-pass"}' "$tmp/inbound-http.json" >/dev/null || fail 'HTTP inbound credentials'
+jq -e '.inbounds[0].settings.users[0]=={user:"http-user",pass:"http-pass"}' "$tmp/inbound-http.json" >/dev/null || fail 'HTTP inbound credentials'
 INBOUND_PROTOCOL=vmess; INBOUND_UUID=33333333-3333-4333-8333-333333333333
 generate_config > "$tmp/inbound-vmess-core.json" || fail 'VMess inbound generation'
 if [[ -n "$XRAY_BIN" && -x "$XRAY_BIN" ]]; then
