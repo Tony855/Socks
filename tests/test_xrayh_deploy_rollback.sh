@@ -44,8 +44,8 @@ MOCK_CP
 chmod +x "$tmp/bin/cp"
 cat > "$tmp/bin/chown" <<'MOCK_CHOWN'
 #!/usr/bin/env bash
-if [[ "${FAIL_CONFIG_CHOWN:-0}" == 1 ]]; then case "${!#}" in "$CONFIG_DIR"/.config.*.json) exit 1;; esac; fi
-if [[ "${FAIL_SERVICE_CHOWN:-0}" == 1 ]]; then case "${!#}" in "$SERVICE_FILE".*) exit 1;; esac; fi
+if [[ "${FAIL_CONFIG_CHOWN:-0}" == 1 ]]; then case "${!#}" in *.config.*.json) exit 1;; esac; fi
+if [[ "${FAIL_SERVICE_CHOWN:-0}" == 1 ]]; then case "${!#}" in *.service.*) exit 1;; esac; fi
 exec /bin/chown "$@"
 MOCK_CHOWN
 chmod +x "$tmp/bin/chown"
