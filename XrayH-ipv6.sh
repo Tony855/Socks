@@ -57,17 +57,17 @@ generate_config() {
     --argjson iport "$iport" --argjson port "$port" --argjson stream "$stream" '
     def inbound: {
       listen:"::",port:$iport,protocol:$ip,tag:("ipv6-in-" + ($iport|tostring)),sockopt:{v6only:true},
-      settings: if $ip=="socks" then (if $iu!="" then {auth:"password",users:[{user:$iu,pass:$ipass}],udp:true} else {auth:"noauth",udp:true} end)
+      settings: (if $ip=="socks" then (if $iu!="" then {auth:"password",users:[{user:$iu,pass:$ipass}],udp:true} else {auth:"noauth",udp:true} end)
       elif $ip=="http" then (if $iu!="" then {accounts:[{user:$iu,pass:$ipass}],allowTransparent:false} else {allowTransparent:false} end)
-      else {clients:[{id:$iuuid,alterId:0}]} end
+      else {clients:[{id:$iuuid,alterId:0}]} end)
     } + (if $ip=="vmess" then {streamSettings:{network:"ws",wsSettings:{path:"/ws"}}} else {} end);
     def outbound: {tag:"upstream-proxy",protocol:$up,
-      settings: if $up=="socks" then {address:$address,port:$port} + (if $user!="" then {user:$user,pass:$pass} else {} end)
+      settings: (if $up=="socks" then {address:$address,port:$port} + (if $user!="" then {user:$user,pass:$pass} else {} end)
       elif $up=="http" then {address:$address,port:$port} + (if $user!="" then {user:$user,pass:$pass} else {} end)
       elif $up=="vmess" then {vnext:[{address:$address,port:$port,users:[{id:$uuid,alterId:0,security:"auto"}]}]}
       elif $up=="vless" then {vnext:[{address:$address,port:$port,users:[{id:$uuid,encryption:"none"} + (if $flow!="" then {flow:$flow} else {} end)]}]}
       elif $up=="trojan" then {address:$address,port:$port,password:$pass}
-      else {address:$address,port:$port,method:$method,password:$pass} end
+      else {address:$address,port:$port,method:$method,password:$pass} end)
     } + (if ($stream|length)>0 then {streamSettings:$stream} else {} end);
     {log:{loglevel:"warning",access:"/var/log/xrayH-ipv6/access.log",error:"/var/log/xrayH-ipv6/error.log"},
      inbounds:[inbound],outbounds:[outbound],routing:{domainStrategy:"AsIs",rules:[{type:"field",inboundTag:[("ipv6-in-" + ($iport|tostring))],outboundTag:"upstream-proxy"}]}}
