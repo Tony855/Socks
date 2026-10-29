@@ -210,6 +210,10 @@ UNIT
    rollback_deployment "服务重启或运行状态检查"
    return 1
  fi
+ if ! check_xray_listener; then
+   rollback_deployment "systemd active 但本地 TCP 监听不可用"
+   return 1
+ fi
  [[ -n "$service_backup" ]] && rm -f "$service_backup"
  log "已配置：公网 IPv4 入站 $INBOUND_IPV4:$INBOUND_PORT；直连 IPv6 出站源地址 $EGRESS_IPV6"
 }
