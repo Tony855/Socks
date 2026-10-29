@@ -45,6 +45,7 @@ for proto in socks http vmess vless trojan shadowsocks; do
     (.outbounds|length==1) and
     (.outbounds[0].protocol==$proto) and
     (.outbounds[0].tag=="upstream-proxy") and
+    (.outbounds[0].sendThrough=="0.0.0.0") and
     (.routing.rules[0].outboundTag=="upstream-proxy") and
     (.routing.rules[0].inboundTag==["ipv6-in-21080"]) and
     ([.outbounds[]|select(.protocol=="freedom")]|length==0)
@@ -93,6 +94,13 @@ INBOUND_PROTOCOL=socks; INBOUND_USER=test-user; INBOUND_PASS='p@ss:/?#'
 INBOUND_LISTEN=fe80::1
 if generate_config >/dev/null 2>&1; then fail 'link-local IPv6 listener accepted'; fi
 INBOUND_LISTEN=2001:4860:4860::8888
+
+# IPv4 is reserved for upstream-only egress; reject domain/IPv6 endpoints.
+UPSTREAM_PROTOCOL=socks; UPSTREAM_ADDRESS=proxy.example.com
+if generate_config >/dev/null 2>&1; then fail 'domain upstream endpoint accepted'; fi
+UPSTREAM_ADDRESS=2001:4860:4860::8888
+if generate_config >/dev/null 2>&1; then fail 'IPv6 upstream endpoint accepted'; fi
+UPSTREAM_ADDRESS=8.8.8.8
 
 # Reject malformed ports/UUIDs and unsafe Trojan-without-TLS configuration.
 UPSTREAM_PROTOCOL=socks; UPSTREAM_PORT=65536
