@@ -16,6 +16,7 @@ printf 'old-service\n' > "$SERVICE_FILE"
 cat > "$tmp/bin/systemctl" <<'MOCK'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$SYSTEMCTL_CALL_LOG"
+if [[ "$1" == daemon-reload && "${FAIL_SYSTEMCTL_DAEMON_RELOAD:-0}" == 1 ]]; then exit 1; fi
 if [[ "$1" == enable && "${FAIL_SYSTEMCTL_ENABLE:-0}" == 1 ]]; then exit 1; fi
 if [[ "$1" == restart && "${FAIL_SYSTEMCTL_RESTART:-0}" == 1 ]]; then exit 1; fi
 if [[ "$1" == is-active ]]; then exit 0; fi
@@ -51,3 +52,29 @@ grep -Fxq 'daemon-reload' "$SYSTEMCTL_CALL_LOG" || { echo 'FAIL: rollback did no
 grep -Fxq 'restart xrayH-ipv6.service' "$SYSTEMCTL_CALL_LOG" || { echo 'FAIL: rollback did not restart previous service' >&2; exit 1; }
 
 echo 'PASS: mocked systemd enable failure restored prior config and service unit'
+
+# Inject daemon-reload failure and confirm the candidate files are rolled back.
+unset FAIL_SYSTEMCTL_ENABLE
+export FAIL_SYSTEMCTL_DAEMON_RELOAD=1
+printf 'old-config\n' > "$CONFIG_FILE"
+printf 'old-service\n' > "$SERVICE_FILE"
+if write_config_and_restart; then
+  echo 'FAIL: deployment unexpectedly succeeded when daemon-reload failed' >&2
+  exit 1
+fi
+grep -Fxq 'old-config' "$CONFIG_FILE" || { echo 'FAIL: daemon-reload failure did not restore config' >&2; exit 1; }
+grep -Fxq 'old-service' "$SERVICE_FILE" || { echo 'FAIL: daemon-reload failure did not restore service unit' >&2; exit 1; }
+echo 'PASS: mocked daemon-reload failure restored prior config and service unit'
+
+# Inject restart failure and confirm the old config and unit are restored.
+unset FAIL_SYSTEMCTL_DAEMON_RELOAD
+export FAIL_SYSTEMCTL_RESTART=1
+printf 'old-config\n' > "$CONFIG_FILE"
+printf 'old-service\n' > "$SERVICE_FILE"
+if write_config_and_restart; then
+  echo 'FAIL: deployment unexpectedly succeeded when restart failed' >&2
+  exit 1
+fi
+grep -Fxq 'old-config' "$CONFIG_FILE" || { echo 'FAIL: restart failure did not restore config' >&2; exit 1; }
+grep -Fxq 'old-service' "$SERVICE_FILE" || { echo 'FAIL: restart failure did not restore service unit' >&2; exit 1; }
+echo 'PASS: mocked restart failure restored prior config and service unit'
