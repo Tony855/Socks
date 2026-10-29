@@ -122,6 +122,10 @@ INBOUND_PROTOCOL=socks; INBOUND_USER=""; INBOUND_PASS="secret"
 if generate_config >/dev/null 2>&1; then fail 'unauthenticated public SOCKS inbound accepted'; fi
 INBOUND_PROTOCOL=http; INBOUND_USER=""; INBOUND_PASS=""
 if generate_config >/dev/null 2>&1; then fail 'unauthenticated public HTTP inbound accepted'; fi
+INBOUND_PROTOCOL=socks; INBOUND_USER=test-user; INBOUND_PASS=""
+if generate_config >/dev/null 2>&1; then fail 'public SOCKS inbound with empty password accepted'; fi
+INBOUND_PROTOCOL=http; INBOUND_USER=http-user; INBOUND_PASS=""
+if generate_config >/dev/null 2>&1; then fail 'public HTTP inbound with empty password accepted'; fi
 INBOUND_PROTOCOL=socks; INBOUND_USER=test-user; INBOUND_PASS='p@ss:/?#'
 INBOUND_LISTEN=fe80::1
 if generate_config >/dev/null 2>&1; then fail 'link-local IPv6 listener accepted'; fi
@@ -134,14 +138,24 @@ UPSTREAM_ADDRESS=2001:4860:4860::8888
 if generate_config >/dev/null 2>&1; then fail 'IPv6 upstream endpoint accepted'; fi
 UPSTREAM_ADDRESS=8.8.8.8
 
-# Reject malformed ports/UUIDs and unsafe Trojan-without-TLS configuration.
+# Reject malformed ports/UUIDs, incomplete credentials, empty cipher, and unsafe Trojan-without-TLS.
 UPSTREAM_PROTOCOL=socks; UPSTREAM_PORT=65536
 if generate_config >/dev/null 2>&1; then fail 'invalid upstream port accepted'; fi
 UPSTREAM_PORT=443; UPSTREAM_PROTOCOL=vless; UPSTREAM_UUID=bad-uuid
 if generate_config >/dev/null 2>&1; then fail 'invalid upstream UUID accepted'; fi
 UPSTREAM_PROTOCOL=trojan; UPSTREAM_PASS=secret; UPSTREAM_SECURITY=none
 if generate_config >/dev/null 2>&1; then fail 'Trojan without TLS accepted'; fi
-pass=$((pass+3))
+UPSTREAM_PROTOCOL=socks; UPSTREAM_SECURITY=none; UPSTREAM_USER=''; UPSTREAM_PASS=orphan-password
+if generate_config >/dev/null 2>&1; then fail 'upstream password without username accepted'; fi
+UPSTREAM_USER=orphan-user; UPSTREAM_PASS=''
+if generate_config >/dev/null 2>&1; then fail 'upstream username without password accepted'; fi
+UPSTREAM_PROTOCOL=shadowsocks; UPSTREAM_METHOD=''; UPSTREAM_PASS=secret
+if generate_config >/dev/null 2>&1; then fail 'empty Shadowsocks cipher accepted'; fi
+UPSTREAM_PROTOCOL=socks; UPSTREAM_METHOD=aes-256-gcm; UPSTREAM_USER=up-user; UPSTREAM_PASS=up-pass-123
+UPSTREAM_PORT=00443
+generate_config > "$tmp/leading-zero-port.json" || fail 'port with leading zero should normalize'
+jq -e '.outbounds[0].settings.port==443' "$tmp/leading-zero-port.json" >/dev/null || fail 'port with leading zero not normalized'
+pass=$((pass+7))
 
 # The VMess inbound is also bound IPv6-only and gets its client UUID.
 INBOUND_PROTOCOL=vmess; INBOUND_UUID=33333333-3333-4333-8333-333333333333
