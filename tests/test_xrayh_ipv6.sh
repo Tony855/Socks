@@ -50,12 +50,12 @@ for proto in socks http vmess vless trojan shadowsocks; do
 done
 
 # Verify credentials and protocol-specific upstream settings survive JSON generation.
-jq -e '.inbounds[0].settings.accounts[0] == {user:"test-user",pass:"p@ss:/?#"}' "$tmp/socks.json" >/dev/null || fail 'SOCKS inbound credentials'
-jq -e '.outbounds[0].settings.servers[0].users[0] == {user:"up-user",pass:"up-pass-123"}' "$tmp/socks.json" >/dev/null || fail 'SOCKS upstream credentials'
+jq -e '.inbounds[0].settings.users[0] == {user:"test-user",pass:"p@ss:/?#"}' "$tmp/socks.json" >/dev/null || fail 'SOCKS inbound credentials'
+jq -e '.outbounds[0].settings.user == "up-user" and .outbounds[0].settings.pass == "up-pass-123"' "$tmp/socks.json" >/dev/null || fail 'SOCKS upstream credentials'
 jq -e '.outbounds[0].settings.vnext[0].users[0].id == "22222222-2222-4222-8222-222222222222"' "$tmp/vmess.json" >/dev/null || fail 'VMess upstream UUID'
 jq -e '.outbounds[0].settings.vnext[0].users[0].id == "22222222-2222-4222-8222-222222222222"' "$tmp/vless.json" >/dev/null || fail 'VLESS upstream UUID'
-jq -e '.outbounds[0].settings.servers[0].password == "up-pass-123"' "$tmp/trojan.json" >/dev/null || fail 'Trojan upstream password'
-jq -e '.outbounds[0].settings.servers[0].method == "aes-256-gcm"' "$tmp/shadowsocks.json" >/dev/null || fail 'Shadowsocks cipher'
+jq -e '.outbounds[0].settings.password == "up-pass-123"' "$tmp/trojan.json" >/dev/null || fail 'Trojan upstream password'
+jq -e '.outbounds[0].settings.method == "aes-256-gcm" and .outbounds[0].settings.password == "up-pass-123"' "$tmp/shadowsocks.json" >/dev/null || fail 'Shadowsocks cipher'
 jq -e '.outbounds[0].streamSettings.security == "tls" and .outbounds[0].streamSettings.tlsSettings.serverName == "upstream.example.com"' "$tmp/vmess.json" >/dev/null || fail 'TLS SNI settings'
 pass=$((pass+7))
 
