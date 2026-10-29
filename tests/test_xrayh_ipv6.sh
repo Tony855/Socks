@@ -49,7 +49,12 @@ for proto in socks http vmess vless trojan shadowsocks; do
     (.routing.rules[0].inboundTag==["ipv6-in-21080"]) and
     ([.outbounds[]|select(.protocol=="freedom")]|length==0)
   ' "$tmp/$proto.json" >/dev/null || fail "$proto IPv6-only / route / outbound invariant"
-  if [[ -n "$XRAY_BIN" && -x "$XRAY_BIN" ]]; then if ! "$XRAY_BIN" run -test -config "$tmp/$proto.json" >"$tmp/xray-test.log" 2>&1; then cat "$tmp/xray-test.log" >&2; fail "$proto Xray-core config validation"; fi; pass=$((pass+1)); fi
+  if [[ -n "$XRAY_BIN" && -x "$XRAY_BIN" ]]; then
+    touch "$tmp/access.log" "$tmp/error.log"
+    jq --arg access "$tmp/access.log" --arg error "$tmp/error.log" '.log.access=$access | .log.error=$error' "$tmp/$proto.json" > "$tmp/xray-$proto.json"
+    if ! "$XRAY_BIN" run -test -config "$tmp/xray-$proto.json" >"$tmp/xray-test.log" 2>&1; then cat "$tmp/xray-test.log" >&2; fail "$proto Xray-core config validation"; fi
+    pass=$((pass+1))
+  fi
   pass=$((pass+1))
 done
 
