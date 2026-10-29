@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+script="$1"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+command -v jq >/dev/null
+# shellcheck source=/dev/null
+source "$script"
+
+INBOUND_PROTOCOL=socks
+INBOUND_PORT=21080
+INBOUND_USER=test-user
+INBOUND_PASS='p@ss:/?#'
+INBOUND_UUID=11111111-1111-4111-8111-111111111111
+UPSTREAM_ADDRESS=203.0.113.10
+UPSTREAM_PORT=443
+UPSTREAM_USER=up-user
+UPSTREAM_PASS='up-pass-123'
+UPSTREAM_UUID=22222222-2222-4222-8222-222222222222
+UPSTREAM_METHOD=aes-256-gcm
+UPSTREAM_FLOW=
+UPSTREAM_NETWORK=tcp
+UPSTREAM_SECURITY=tls
+UPSTREAM_SNI=upstream.example.com
+UPSTREAM_PATH=/ws
+UPSTREAM_SERVICE_NAME=relay
+pass=0
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+for proto in socks http vmess vless trojan shadowsocks; do
+  UPSTREAM_PROTOCOL="$proto"
+  case "$proto" in
+    socks|http) UPSTREAM_SECURITY=none ;;
+    *) UPSTREAM_SECURITY=tls ;;
+  esac
+  generate_config > "$tmp/$proto.json" || fail "$proto config generation"
+  jq -e --arg proto "$proto" '
+    (.inbounds|length==1) and
+    (.inbounds[0].listen=="::") and
+    (.inbounds[0].sockopt.v6only==true) and
+    (.inbounds[0].protocol=="socks") and
+    (.outbounds|length==1) and
+    (.outbounds[0].protocol==$proto) and
+    (.outbounds[0].tag=="upstream-proxy") and
+    (.routing.rules[0].outboundTag=="upstream-proxy") and
+    (.routing.rules[0].inboundTag==["ipv6-in-21080"]) and
+    ([.outbounds[]|select(.protocol=="freedom")]|length==0)
+  ' "$tmp/$proto.json" >/dev/null || fail "$proto IPv6-only / route / outbound invariant"
+  pass=$((pass+1))
+done
+
+# Verify credentials and protocol-specific upstream settings survive JSON generation.
+jq -e '.inbounds[0].settings.accounts[0] == {user:"test-user",pass:"p@ss:/?#"}' "$tmp/socks.json" >/dev/null || fail 'SOCKS inbound credentials'
+jq -e '.outbounds[0].settings.servers[0].users[0] == {user:"up-user",pass:"up-pass-123"}' "$tmp/socks.json" >/dev/null || fail 'SOCKS upstream credentials'
+jq -e '.outbounds[0].settings.vnext[0].users[0].id == "22222222-2222-4222-8222-222222222222"' "$tmp/vmess.json" >/dev/null || fail 'VMess upstream UUID'
+jq -e '.outbounds[0].settings.vnext[0].users[0].id == "22222222-2222-4222-8222-222222222222"' "$tmp/vless.json" >/dev/null || fail 'VLESS upstream UUID'
+jq -e '.outbounds[0].settings.servers[0].password == "up-pass-123"' "$tmp/trojan.json" >/dev/null || fail 'Trojan upstream password'
+jq -e '.outbounds[0].settings.servers[0].method == "aes-256-gcm"' "$tmp/shadowsocks.json" >/dev/null || fail 'Shadowsocks cipher'
+jq -e '.outbounds[0].streamSettings.security == "tls" and .outbounds[0].streamSettings.tlsSettings.serverName == "upstream.example.com"' "$tmp/vmess.json" >/dev/null || fail 'TLS SNI settings'
+pass=$((pass+7))
+
+# Reject malformed ports/UUIDs and unsafe Trojan-without-TLS configuration.
+UPSTREAM_PROTOCOL=socks; UPSTREAM_PORT=65536
+if generate_config >/dev/null 2>&1; then fail 'invalid upstream port accepted'; fi
+UPSTREAM_PORT=443; UPSTREAM_PROTOCOL=vless; UPSTREAM_UUID=bad-uuid
+if generate_config >/dev/null 2>&1; then fail 'invalid upstream UUID accepted'; fi
+UPSTREAM_PROTOCOL=trojan; UPSTREAM_PASS=secret; UPSTREAM_SECURITY=none
+if generate_config >/dev/null 2>&1; then fail 'Trojan without TLS accepted'; fi
+pass=$((pass+3))
+
+# The VMess inbound is also bound IPv6-only and gets its client UUID.
+INBOUND_PROTOCOL=vmess; INBOUND_UUID=33333333-3333-4333-8333-333333333333
+UPSTREAM_PROTOCOL=socks; UPSTREAM_SECURITY=none
+generate_config > "$tmp/inbound-vmess.json" || fail 'VMess inbound generation'
+jq -e '.inbounds[0].protocol=="vmess" and .inbounds[0].listen=="::" and .inbounds[0].sockopt.v6only==true and .inbounds[0].settings.clients[0].id=="33333333-3333-4333-8333-333333333333"' "$tmp/inbound-vmess.json" >/dev/null || fail 'VMess inbound IPv6-only invariant'
+pass=$((pass+1))
+
+echo "PASS: $pass XrayH IPv6/multi-protocol configuration tests"
