@@ -39,7 +39,7 @@ chmod +x XrayH-ipv6.sh
 ./XrayH-ipv6.sh
 ```
 
-交互流程会询问本地 IPv6 监听地址/端口、本地入站协议和认证信息、上游 IPv4/端口、上游协议和认证/TLS 参数。脚本在写入正式配置前先运行 Xray 配置测试，并备份已有配置。
+交互流程会询问本地 IPv6 监听地址/端口、本地入站协议和认证信息、上游 IPv4/端口、上游协议和认证/TLS 参数。默认本地入站协议为 VMess，避免默认选择不加密传输的 SOCKS5/HTTP。脚本在写入正式配置前先运行 Xray 配置测试，并备份已有配置。
 
 生成配置位置：`/etc/xrayH-ipv6/config.json`  
 systemd 服务：`xrayH-ipv6.service`  
