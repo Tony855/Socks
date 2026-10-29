@@ -167,13 +167,13 @@ UNIT
 
 prompt_and_run() {
   local a
-  INBOUND_PROTOCOL="socks"; INBOUND_PORT="21080"; INBOUND_USER=""; INBOUND_PASS=""; INBOUND_UUID=""
+  INBOUND_PROTOCOL="vmess"; INBOUND_PORT="21080"; INBOUND_USER=""; INBOUND_PASS=""; INBOUND_UUID=""
   INBOUND_LISTEN="$(detect_global_ipv6 2>/dev/null || true)"
   if [[ -z "$INBOUND_LISTEN" ]]; then read -r -p "本机公网 IPv6 监听地址（必须是 2000::/3 全局单播地址）: " INBOUND_LISTEN; else log "自动检测到 IPv6 监听地址：$INBOUND_LISTEN"; fi
   UPSTREAM_PROTOCOL="socks"; UPSTREAM_ADDRESS=""; UPSTREAM_PORT=""; UPSTREAM_USER=""; UPSTREAM_PASS=""
   UPSTREAM_UUID=""; UPSTREAM_METHOD="aes-256-gcm"; UPSTREAM_FLOW=""; UPSTREAM_NETWORK="tcp"
   UPSTREAM_SECURITY="tls"; UPSTREAM_SNI=""; UPSTREAM_PATH="/"; UPSTREAM_SERVICE_NAME=""
-  read -r -p "IPv6 入站协议 (socks/http/vmess，默认 socks): " a; [[ -n "$a" ]] && INBOUND_PROTOCOL="$a"
+  read -r -p "IPv6 入站协议 (socks/http/vmess，默认 vmess): " a; [[ -n "$a" ]] && INBOUND_PROTOCOL="$a"
   read -r -p "IPv6 入站端口 (默认 21080): " a; [[ -n "$a" ]] && INBOUND_PORT="$a"
   if [[ "$INBOUND_PROTOCOL" == socks || "$INBOUND_PROTOCOL" == http ]]; then
     read -r -p "本地入站用户名（留空表示无认证）: " INBOUND_USER
