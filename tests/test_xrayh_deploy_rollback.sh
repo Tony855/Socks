@@ -51,7 +51,7 @@ MOCK_CHOWN
 chmod +x "$tmp/bin/chown"
 cat > "$tmp/bin/chmod" <<'MOCK_CHMOD'
 #!/usr/bin/env bash
-if [[ "${FAIL_CONFIG_CHMOD:-0}" == 1 ]]; then case "${!#}" in "$CONFIG_DIR"/.config.*.json) exit 1;; esac; fi
+if [[ "${FAIL_CONFIG_CHMOD:-0}" == 1 ]]; then case "${!#}" in *.config.*.json) exit 1;; esac; fi
 if [[ "${FAIL_SERVICE_CHMOD:-0}" == 1 ]]; then case "${!#}" in "$SERVICE_FILE".*) exit 1;; esac; fi
 exec /bin/chmod "$@"
 MOCK_CHMOD
