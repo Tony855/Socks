@@ -40,7 +40,10 @@ for proto in socks http vmess; do
    (.routing.rules[0].inboundTag==["ipv4-in"])
  ' "$tmp/$proto.json" >/dev/null || fail "$proto architecture invariant"
  if [[ -n "${XRAY_BIN:-}" && -x "$XRAY_BIN" ]]; then
-   "$XRAY_BIN" run -test -config "$tmp/$proto.json" || fail "$proto rejected by real Xray Core"
+   # Redirect log paths to the temporary test directory; CI should not need /var/log privileges or files.
+   jq --arg access "$tmp/access.log" --arg error "$tmp/error.log" '.log.access=$access | .log.error=$error' "$tmp/$proto.json" > "$tmp/$proto.validate.json" || fail "$proto validation config preparation"
+   touch "$tmp/access.log" "$tmp/error.log"
+   "$XRAY_BIN" run -test -config "$tmp/$proto.validate.json" || fail "$proto rejected by real Xray Core"
  fi
  pass=$((pass+1))
 done
