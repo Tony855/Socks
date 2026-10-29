@@ -6,6 +6,7 @@ trap 'rm -rf "$tmp"' EXIT
 command -v jq >/dev/null
 # shellcheck source=/dev/null
 source "$script"
+XRAY_BIN="$(printenv XRAY_BIN 2>/dev/null || true)"
 
 INBOUND_PROTOCOL=socks
 INBOUND_PORT=21080
@@ -47,6 +48,7 @@ for proto in socks http vmess vless trojan shadowsocks; do
     (.routing.rules[0].inboundTag==["ipv6-in-21080"]) and
     ([.outbounds[]|select(.protocol=="freedom")]|length==0)
   ' "$tmp/$proto.json" >/dev/null || fail "$proto IPv6-only / route / outbound invariant"
+  if [[ -n "$XRAY_BIN" && -x "$XRAY_BIN" ]]; then "$XRAY_BIN" run -test -config "$tmp/$proto.json" >/dev/null || fail "$proto Xray-core config validation"; pass=$((pass+1)); fi
   pass=$((pass+1))
 done
 
