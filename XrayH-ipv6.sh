@@ -18,7 +18,7 @@ valid_ipv4_literal() {
 import ipaddress, sys
 try:
     ip = ipaddress.IPv4Address(sys.argv[1])
-    if ip.is_unspecified or ip.is_multicast or ip.is_loopback or ip.is_link_local:
+    if not ip.is_global or ip.is_unspecified or ip.is_multicast or ip.is_loopback or ip.is_link_local:
         raise ValueError("not a usable upstream address")
 except Exception as exc:
     print(f"上游地址必须是可用的 IPv4 地址：{exc}", file=sys.stderr)
