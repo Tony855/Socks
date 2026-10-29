@@ -66,6 +66,10 @@ is_local_ipv4() { return 0; }
 is_local_ipv6() { return 0; }
 resolve_xray_bin() { XRAY_BIN="$tmp/fake-xray"; printf '#!/usr/bin/env bash\nexit 0\n' > "$XRAY_BIN"; chmod +x "$XRAY_BIN"; }
 generate_config() { printf '{"candidate":"new-config"}\n'; }
+check_xray_listener() {
+  printf 'listener-check\\n' >> "$SYSTEMCTL_CALL_LOG"
+  [[ "${FAIL_XRAY_LISTENER:-0}" != 1 ]]
+}
 INBOUND_PROTOCOL=socks
 INBOUND_IPV4=203.0.113.10
 INBOUND_PORT=21080
@@ -224,6 +228,22 @@ grep -Fxq 'old-config' "$CONFIG_FILE" || { echo 'FAIL: restart failure did not r
 grep -Fxq 'old-service' "$SERVICE_FILE" || { echo 'FAIL: restart failure did not restore service unit' >&2; exit 1; }
 grep -Fq '回滚不完整' "$tmp/rollback-failure.log" || { echo 'FAIL: incomplete rollback was not clearly reported' >&2; cat "$tmp/rollback-failure.log" >&2; exit 1; }
 echo 'PASS: mocked restart failure restored prior files and reported incomplete rollback'
+
+# systemd can report active while the application listener is unavailable.
+# The listener health failure must trigger rollback and preserve the previous deployment.
+unset FAIL_SYSTEMCTL_ENABLE FAIL_SYSTEMCTL_DAEMON_RELOAD FAIL_SYSTEMCTL_RESTART
+export FAIL_XRAY_LISTENER=1
+printf 'old-config\n' > "$CONFIG_FILE"
+printf 'old-service\n' > "$SERVICE_FILE"
+if write_config_and_restart > "$tmp/listener-failure.log" 2>&1; then
+  echo 'FAIL: deployment unexpectedly succeeded when listener check failed' >&2
+  exit 1
+fi
+grep -Fxq 'old-config' "$CONFIG_FILE" || { echo 'FAIL: listener failure did not restore old config' >&2; exit 1; }
+grep -Fxq 'old-service' "$SERVICE_FILE" || { echo 'FAIL: listener failure did not restore old service unit' >&2; exit 1; }
+grep -Fq 'systemd active 但本地 TCP 监听不可用' "$tmp/listener-failure.log" || { echo 'FAIL: listener failure reason was not reported' >&2; cat "$tmp/listener-failure.log" >&2; exit 1; }
+echo 'PASS: listener health failure triggered rollback and restored prior deployment'
+unset FAIL_XRAY_LISTENER
 
 # First-install failure must remove candidate files because no previous deployment exists.
 unset FAIL_SYSTEMCTL_RESTART
