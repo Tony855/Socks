@@ -29,6 +29,14 @@ UPSTREAM_SERVICE_NAME=relay
 pass=0
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
+# Installer safety invariants: validate before replacing, atomic config swap, and rollback coverage.
+grep -Fq 'if ! "$XRAY_BIN" run -test -config "$temp"; then' "$script" || fail 'installer must validate generated config before replacement'
+grep -Fq 'mv -f "$temp" "$CONFIG_FILE"' "$script" || fail 'config replacement must use atomic rename'
+grep -Fq 'service_backup="$(mktemp "$CONFIG_DIR/.service.XXXXXX")"' "$script" || fail 'existing systemd unit must be backed up'
+grep -Fq '执行配置和服务文件回滚' "$script" || fail 'service restart failure must trigger rollback'
+! grep -Fq 'accounts:' "$script" || fail 'unsupported HTTP inbound accounts field reintroduced'
+pass=$((pass+5))
+
 for proto in socks http vmess vless trojan shadowsocks; do
   UPSTREAM_PROTOCOL="$proto"
   case "$proto" in
