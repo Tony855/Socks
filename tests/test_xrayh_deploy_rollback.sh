@@ -233,8 +233,8 @@ echo 'PASS: mocked restart failure restored prior files and reported incomplete 
 # The listener health failure must trigger rollback and preserve the previous deployment.
 unset FAIL_SYSTEMCTL_ENABLE FAIL_SYSTEMCTL_DAEMON_RELOAD FAIL_SYSTEMCTL_RESTART
 export FAIL_XRAY_LISTENER=1
-printf 'old-config\\n' > "$CONFIG_FILE"
-printf 'old-service\\n' > "$SERVICE_FILE"
+printf 'old-config\n' > "$CONFIG_FILE"
+printf 'old-service\n' > "$SERVICE_FILE"
 if write_config_and_restart > "$tmp/listener-failure.log" 2>&1; then
   echo 'FAIL: deployment unexpectedly succeeded when listener check failed' >&2
   exit 1
