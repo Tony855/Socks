@@ -68,6 +68,22 @@ jq -e '.outbounds[0].settings.method == "aes-256-gcm" and .outbounds[0].settings
 jq -e '.outbounds[0].streamSettings.security == "tls" and .outbounds[0].streamSettings.tlsSettings.serverName == "upstream.example.com"' "$tmp/vmess.json" >/dev/null || fail 'TLS SNI settings'
 pass=$((pass+7))
 
+# TLS wrapping must be represented for SOCKS and HTTP upstreams when selected.
+UPSTREAM_PROTOCOL=socks; UPSTREAM_SECURITY=tls; UPSTREAM_NETWORK=tcp
+generate_config > "$tmp/socks-tls.json" || fail 'SOCKS TLS config generation'
+jq -e '.outbounds[0].streamSettings.security=="tls" and .outbounds[0].streamSettings.tlsSettings.serverName=="upstream.example.com"' "$tmp/socks-tls.json" >/dev/null || fail 'SOCKS TLS settings'
+UPSTREAM_PROTOCOL=http
+generate_config > "$tmp/http-tls.json" || fail 'HTTP TLS config generation'
+jq -e '.outbounds[0].streamSettings.security=="tls" and .outbounds[0].streamSettings.tlsSettings.serverName=="upstream.example.com"' "$tmp/http-tls.json" >/dev/null || fail 'HTTP TLS settings'
+if [[ -n "$XRAY_BIN" && -x "$XRAY_BIN" ]]; then
+  for proto in socks http; do
+    jq --arg access "$tmp/access.log" --arg error "$tmp/error.log" '.log.access=$access | .log.error=$error' "$tmp/$proto-tls.json" > "$tmp/xray-$proto-tls.json"
+    if ! "$XRAY_BIN" run -test -config "$tmp/xray-$proto-tls.json" >"$tmp/xray-test.log" 2>&1; then cat "$tmp/xray-test.log" >&2; fail "$proto TLS Xray-core config validation"; fi
+    pass=$((pass+1))
+  done
+fi
+pass=$((pass+2))
+
 # Reject malformed ports/UUIDs and unsafe Trojan-without-TLS configuration.
 UPSTREAM_PROTOCOL=socks; UPSTREAM_PORT=65536
 if generate_config >/dev/null 2>&1; then fail 'invalid upstream port accepted'; fi
