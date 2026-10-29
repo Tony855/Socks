@@ -21,6 +21,7 @@ jobs:
         run: |
           bash -n Xraysocks-DFauth.sh
           bash -n XrayL.sh
+          bash -n XrayH-ipv6.sh
       - name: Check version consistency
         shell: bash
         run: |
@@ -41,3 +42,5 @@ jobs:
         run: bash tests/test_public_ip.sh Xraysocks-DFauth.sh
       - name: Runtime config merge tests
         run: bash tests/test_runtime_config.sh Xraysocks-DFauth.sh
+      - name: XrayH IPv6 and multi-protocol tests
+        run: bash tests/test_xrayh_ipv6.sh XrayH-ipv6.sh
