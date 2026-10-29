@@ -36,6 +36,15 @@ grep -Fq 'ReadWritePaths=$LOG_DIR' "$script" || fail 'service writable paths mus
 ! grep -Eq 'rm[[:space:]]+-rf[[:space:]]+/(var/lib/docker|var/lib/containers|etc|usr|var/log)' "$script" || fail 'dangerous broad cleanup detected'
 pass=$((pass+9))
 
+# Every systemd deployment step must be checked and use the shared rollback path.
+grep -Fq 'if ! systemctl daemon-reload; then' "$script" || fail 'daemon-reload failure must trigger rollback'
+grep -Fq 'if ! systemctl enable xrayH-ipv6.service; then' "$script" || fail 'enable failure must trigger rollback'
+grep -Fq 'rollback_deployment "systemctl daemon-reload"' "$script" || fail 'daemon-reload rollback call missing'
+grep -Fq 'rollback_deployment "systemctl enable"' "$script" || fail 'enable rollback call missing'
+grep -Fq 'rollback_deployment "服务重启或运行状态检查"' "$script" || fail 'restart failure rollback call missing'
+grep -Fq 'cp -a "$service_backup" "$SERVICE_FILE"' "$script" || fail 'rollback must restore previous service unit'
+pass=$((pass+6))
+
 for proto in socks http vmess; do
  INBOUND_PROTOCOL="$proto"
  generate_config > "$tmp/$proto.json" || fail "$proto generation"
