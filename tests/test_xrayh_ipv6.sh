@@ -84,6 +84,16 @@ if [[ -n "$XRAY_BIN" && -x "$XRAY_BIN" ]]; then
 fi
 pass=$((pass+2))
 
+# Public SOCKS/HTTP inbounds must never be generated without authentication.
+INBOUND_PROTOCOL=socks; INBOUND_USER=""; INBOUND_PASS="secret"
+if generate_config >/dev/null 2>&1; then fail 'unauthenticated public SOCKS inbound accepted'; fi
+INBOUND_PROTOCOL=http; INBOUND_USER=""; INBOUND_PASS=""
+if generate_config >/dev/null 2>&1; then fail 'unauthenticated public HTTP inbound accepted'; fi
+INBOUND_PROTOCOL=socks; INBOUND_USER=test-user; INBOUND_PASS='p@ss:/?#'
+INBOUND_LISTEN=fe80::1
+if generate_config >/dev/null 2>&1; then fail 'link-local IPv6 listener accepted'; fi
+INBOUND_LISTEN=2001:db8::10
+
 # Reject malformed ports/UUIDs and unsafe Trojan-without-TLS configuration.
 UPSTREAM_PROTOCOL=socks; UPSTREAM_PORT=65536
 if generate_config >/dev/null 2>&1; then fail 'invalid upstream port accepted'; fi
