@@ -67,6 +67,26 @@ resolve_xray_bin() {
  die "未找到 Xray 二进制；请先安装 Xray，或设置 XRAY_BIN"
 }
 
+check_xray_listener() {
+  # Check the configured TCP socket; this does not prove auth or IPv6 egress.
+  python3 - "$INBOUND_IPV4" "$INBOUND_PORT" "${XRAY_LISTENER_ATTEMPTS:-3}" "${XRAY_LISTENER_TIMEOUT:-1.5}" <<'PY'
+import socket, sys, time
+host, port = sys.argv[1], int(sys.argv[2])
+attempts, timeout = int(sys.argv[3]), float(sys.argv[4])
+last_error = None
+for attempt in range(max(1, attempts)):
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            sys.exit(0)
+    except OSError as exc:
+        last_error = exc
+        if attempt + 1 < attempts:
+            time.sleep(1)
+print(f"本地监听检查失败：{host}:{port} ({last_error})", file=sys.stderr)
+sys.exit(1)
+PY
+}
+
 generate_config() {
  local proto="$INBOUND_PROTOCOL" listen="$INBOUND_IPV4" port="$INBOUND_PORT"
  case "$proto" in socks|http|vmess) ;; *) die "本地入站只支持 socks/http/vmess"; return 1 ;; esac
