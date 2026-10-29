@@ -39,8 +39,16 @@ for proto in socks http vmess; do
    (.routing.rules[0].outboundTag=="direct-ipv6") and
    (.routing.rules[0].inboundTag==["ipv4-in"])
  ' "$tmp/$proto.json" >/dev/null || fail "$proto architecture invariant"
+ if [[ -n "${XRAY_BIN:-}" && -x "$XRAY_BIN" ]]; then
+   "$XRAY_BIN" run -test -config "$tmp/$proto.json" >/dev/null || fail "$proto rejected by real Xray Core"
+ fi
  pass=$((pass+1))
 done
+if [[ -n "${XRAY_BIN:-}" && -x "$XRAY_BIN" ]]; then
+ echo "PASS: official Xray Core accepted SOCKS, HTTP, and VMess configs"
+else
+ echo "SKIP: XRAY_BIN unavailable; real-core config validation not run"
+fi
 jq -e '.inbounds[0].settings.accounts[0]=={user:"test-user",pass:"p@ss:/?#"} and .inbounds[0].settings.udp==false' "$tmp/socks.json" >/dev/null || fail 'SOCKS auth/UDP settings'
 INBOUND_PROTOCOL=http
 generate_config > "$tmp/http-auth.json"
