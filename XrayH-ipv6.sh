@@ -57,7 +57,7 @@ generate_config() {
     --argjson iport "$iport" --argjson port "$port" --argjson stream "$stream" '
     def inbound: {
       listen:"::",port:$iport,protocol:$ip,tag:("ipv6-in-" + ($iport|tostring)),sockopt:{v6only:true},
-      settings: (if $ip=="socks" then (if $iu!="" then {auth:"password",users:[{user:$iu,pass:$ipass}],udp:true} else {auth:"noauth",udp:true} end)
+      settings: (if $ip=="socks" then (if $iu!="" then {auth:"password",users:[{user:$iu,pass:$ipass}],udp:false} else {auth:"noauth",udp:false} end)
       elif $ip=="http" then (if $iu!="" then {accounts:[{user:$iu,pass:$ipass}],allowTransparent:false} else {allowTransparent:false} end)
       else {clients:[{id:$iuuid,alterId:0}]} end)
     } + (if $ip=="vmess" then {streamSettings:{network:"ws",wsSettings:{path:"/ws"}}} else {} end);
@@ -90,7 +90,7 @@ write_config_and_restart() {
   chmod 0640 "$temp"
   if ! "$XRAY_BIN" run -test -config "$temp"; then rm -f "$temp"; die "Xray 配置校验失败；现有配置未改动"; return 1; fi
   if [[ -f "$CONFIG_FILE" ]]; then backup="$CONFIG_FILE.bak.$(date +%Y%m%d_%H%M%S)"; cp -a "$CONFIG_FILE" "$backup" || { rm -f "$temp"; die "备份旧配置失败"; return 1; }; fi
-  install -o nobody -g "$group" -m 0640 "$temp" "$CONFIG_FILE"
+  install -o root -g "$group" -m 0640 "$temp" "$CONFIG_FILE"
   rm -f "$temp"
   cat > "$SERVICE_FILE" <<UNIT
 [Unit]
@@ -117,7 +117,7 @@ UNIT
   systemctl enable xrayH-ipv6.service
   if ! systemctl restart xrayH-ipv6.service || ! systemctl is-active --quiet xrayH-ipv6.service; then
     log "服务启动失败；查看 journalctl -u xrayH-ipv6.service"
-    if [[ -n "$backup" ]]; then cp -a "$backup" "$CONFIG_FILE"; systemctl restart xrayH-ipv6.service || true; fi
+    if [[ -n "$backup" ]]; then cp -a "$backup" "$CONFIG_FILE"; systemctl restart xrayH-ipv6.service || true; else rm -f "$CONFIG_FILE"; fi
     return 1
   fi
   log "配置已通过 Xray -test 并启动：$CONFIG_FILE"
