@@ -164,6 +164,9 @@ prompt_and_run() {
       read -r -s -p "Shadowsocks 密码: " UPSTREAM_PASS; printf '\n' ;;
     *) die "未知上游协议"; return 1 ;;
   esac
+  if [[ ( "$UPSTREAM_PROTOCOL" == socks || "$UPSTREAM_PROTOCOL" == http ) && "$UPSTREAM_SECURITY" == none ]]; then
+    log "安全警告：上游连接未启用 TLS，公网传输可能暴露认证信息；确认上游链路可信后再继续。"
+  fi
   if [[ "$UPSTREAM_PROTOCOL" == vmess || "$UPSTREAM_PROTOCOL" == vless || "$UPSTREAM_PROTOCOL" == trojan ]]; then
     read -r -p "上游传输 tcp/ws/grpc（默认 tcp）: " a; [[ -n "$a" ]] && UPSTREAM_NETWORK="$a"
     read -r -p "上游 TLS? (Y/n，公网建议启用): " a; [[ "$a" =~ ^[Nn]$ ]] && UPSTREAM_SECURITY="none" || UPSTREAM_SECURITY="tls"
