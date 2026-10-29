@@ -85,6 +85,38 @@ if [[ -n "$XRAY_BIN" && -x "$XRAY_BIN" ]]; then
 fi
 pass=$((pass+2))
 
+# Exercise all supported TCP/WS/gRPC combinations with the official Xray parser.
+for proto in vmess vless trojan; do
+  UPSTREAM_PROTOCOL="$proto"; UPSTREAM_SECURITY=tls
+  for network in tcp ws grpc; do
+    UPSTREAM_NETWORK="$network"
+    generate_config > "$tmp/$proto-$network.json" || fail "$proto/$network generation"
+    jq -e --arg network "$network" '.outbounds[0].streamSettings.network==$network and .outbounds[0].streamSettings.security=="tls"' "$tmp/$proto-$network.json" >/dev/null || fail "$proto/$network stream settings"
+    if [[ -n "$XRAY_BIN" && -x "$XRAY_BIN" ]]; then
+      jq --arg access "$tmp/access.log" --arg error "$tmp/error.log" '.log.access=$access | .log.error=$error' "$tmp/$proto-$network.json" > "$tmp/xray-$proto-$network.json"
+      if ! "$XRAY_BIN" run -test -config "$tmp/xray-$proto-$network.json" >"$tmp/xray-test.log" 2>&1; then cat "$tmp/xray-test.log" >&2; fail "$proto/$network Xray-core validation"; fi
+      pass=$((pass+1))
+    fi
+    pass=$((pass+1))
+  done
+done
+
+# Verify HTTP inbound auth structure and VMess inbound config using Xray Core.
+INBOUND_PROTOCOL=http; INBOUND_USER=http-user; INBOUND_PASS=http-pass
+UPSTREAM_PROTOCOL=socks; UPSTREAM_NETWORK=tcp; UPSTREAM_SECURITY=none
+generate_config > "$tmp/inbound-http.json" || fail 'HTTP inbound generation'
+jq -e '.inbounds[0].settings.accounts[0]=={user:"http-user",pass:"http-pass"}' "$tmp/inbound-http.json" >/dev/null || fail 'HTTP inbound credentials'
+INBOUND_PROTOCOL=vmess; INBOUND_UUID=33333333-3333-4333-8333-333333333333
+generate_config > "$tmp/inbound-vmess-core.json" || fail 'VMess inbound generation'
+if [[ -n "$XRAY_BIN" && -x "$XRAY_BIN" ]]; then
+  for name in inbound-http inbound-vmess-core; do
+    jq --arg access "$tmp/access.log" --arg error "$tmp/error.log" '.log.access=$access | .log.error=$error' "$tmp/$name.json" > "$tmp/xray-$name.json"
+    if ! "$XRAY_BIN" run -test -config "$tmp/xray-$name.json" >"$tmp/xray-test.log" 2>&1; then cat "$tmp/xray-test.log" >&2; fail "$name Xray-core validation"; fi
+    pass=$((pass+1))
+  done
+fi
+pass=$((pass+2))
+
 # Public SOCKS/HTTP inbounds must never be generated without authentication.
 INBOUND_PROTOCOL=socks; INBOUND_USER=""; INBOUND_PASS="secret"
 if generate_config >/dev/null 2>&1; then fail 'unauthenticated public SOCKS inbound accepted'; fi
