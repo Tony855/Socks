@@ -165,11 +165,11 @@ prompt_and_run() {
 }
 
 main() {
+  if (( $# == 0 )); then prompt_and_run; return; fi
   case "$1" in
     --version|-v) echo "$SCRIPT_VERSION" ;;
     --generate-test) generate_config ;;
     --help|-h) echo "用法：$0 [--version|--generate-test|--help]；交互模式配置 IPv6 入站和多协议上游" ;;
-    "") prompt_and_run ;;
     *) die "未知参数：$1"; return 1 ;;
   esac
 }
