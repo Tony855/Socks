@@ -137,12 +137,9 @@ write_config_and_restart() {
   chmod 0640 "$temp"
   if ! "$XRAY_BIN" run -test -config "$temp"; then rm -f "$temp"; die "Xray 配置校验失败；现有配置未改动"; return 1; fi
   if [[ -f "$CONFIG_FILE" ]]; then backup="$CONFIG_FILE.bak.$(date +%Y%m%d_%H%M%S)"; cp -a "$CONFIG_FILE" "$backup" || { rm -f "$temp"; die "备份旧配置失败"; return 1; }; fi
-  chown root:"$group" "$temp"
-  chmod 0640 "$temp"
-  mv -f "$temp" "$CONFIG_FILE"
   if [[ -f "$SERVICE_FILE" ]]; then
     service_backup="$(mktemp "$CONFIG_DIR/.service.XXXXXX")"
-    cp -a "$SERVICE_FILE" "$service_backup" || { die "备份旧服务文件失败"; return 1; }
+    cp -a "$SERVICE_FILE" "$service_backup" || { rm -f "$temp" "$service_backup"; die "备份旧服务文件失败；旧配置未修改"; return 1; }
     had_service=1
   fi
   service_temp="$(mktemp "${SERVICE_FILE}.XXXXXX")"
@@ -168,7 +165,17 @@ ReadWritePaths=$LOG_DIR
 WantedBy=multi-user.target
 UNIT
   chmod 0644 "$service_temp"
-  mv -f "$service_temp" "$SERVICE_FILE"
+  chown root:root "$service_temp"
+  chown root:"$group" "$temp"
+  chmod 0640 "$temp"
+  mv -f "$temp" "$CONFIG_FILE"
+  if ! mv -f "$service_temp" "$SERVICE_FILE"; then
+    log "写入服务单元失败；恢复旧配置"
+    if [[ -n "$backup" ]]; then cp -a "$backup" "$CONFIG_FILE"; else rm -f "$CONFIG_FILE"; fi
+    [[ -n "$service_backup" ]] && rm -f "$service_backup"
+    rm -f "$service_temp"
+    return 1
+  fi
   systemctl daemon-reload
   systemctl enable xrayH-ipv6.service
   if ! systemctl restart xrayH-ipv6.service || ! systemctl is-active --quiet xrayH-ipv6.service; then
