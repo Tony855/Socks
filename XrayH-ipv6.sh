@@ -42,11 +42,11 @@ PYIPV6
 valid_local_global_ipv6() {
   valid_global_ipv6_literal "$1" || return 1
   command -v ip >/dev/null 2>&1 || return 1
-  ip -o -6 addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep -Fxq "$1"
+  ip -o -6 addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | awk -v target="$1" '$0 == target {found=1} END {exit !found}'
 }
 detect_global_ipv6() {
   command -v ip >/dev/null 2>&1 || return 1
-  ip -o -6 addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep -E '^[23][[:xdigit:]]*:' | head -n 1
+  ip -o -6 addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | sed -n '1p'
 }
 
 resolve_xray_bin() {
