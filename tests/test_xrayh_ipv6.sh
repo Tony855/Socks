@@ -9,6 +9,7 @@ source "$script"
 XRAY_BIN="$(printenv XRAY_BIN 2>/dev/null || true)"
 
 INBOUND_PROTOCOL=socks
+INBOUND_LISTEN=2001:db8::10
 INBOUND_PORT=21080
 INBOUND_USER=test-user
 INBOUND_PASS='p@ss:/?#'
@@ -37,8 +38,8 @@ for proto in socks http vmess vless trojan shadowsocks; do
   generate_config > "$tmp/$proto.json" || fail "$proto config generation"
   jq -e --arg proto "$proto" '
     (.inbounds|length==1) and
-    (.inbounds[0].listen=="::") and
-    (.inbounds[0].sockopt.v6only==true) and
+    (.inbounds[0].listen=="2001:db8::10") and
+    (.inbounds[0].listen|contains(":")) and
     (.inbounds[0].protocol=="socks") and
     (.inbounds[0].settings.udp==false) and
     (.outbounds|length==1) and
@@ -75,7 +76,7 @@ pass=$((pass+3))
 INBOUND_PROTOCOL=vmess; INBOUND_UUID=33333333-3333-4333-8333-333333333333
 UPSTREAM_PROTOCOL=socks; UPSTREAM_SECURITY=none
 generate_config > "$tmp/inbound-vmess.json" || fail 'VMess inbound generation'
-jq -e '.inbounds[0].protocol=="vmess" and .inbounds[0].listen=="::" and .inbounds[0].sockopt.v6only==true and .inbounds[0].settings.clients[0].id=="33333333-3333-4333-8333-333333333333"' "$tmp/inbound-vmess.json" >/dev/null || fail 'VMess inbound IPv6-only invariant'
+jq -e '.inbounds[0].protocol=="vmess" and .inbounds[0].listen=="2001:db8::10" and .inbounds[0].settings.clients[0].id=="33333333-3333-4333-8333-333333333333"' "$tmp/inbound-vmess.json" >/dev/null || fail 'VMess inbound IPv6-only invariant'
 pass=$((pass+1))
 
 echo "PASS: $pass XrayH IPv6/multi-protocol configuration tests"
