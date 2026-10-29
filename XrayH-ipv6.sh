@@ -136,14 +136,40 @@ UNIT
    if [[ -n "$backup" ]]; then cp -a "$backup" "$CONFIG_FILE"; else rm -f "$CONFIG_FILE"; fi
    rm -f "$service_temp"; return 1
  fi
- systemctl daemon-reload
- systemctl enable xrayH-ipv6.service
+ # Roll back both files if any systemd operation fails; never leave a failed
+ # candidate unit/config installed after daemon-reload, enable, or restart errors.
+ rollback_deployment() {
+   local reason="$1"
+   log "部署失败（$reason），开始恢复旧配置和服务文件"
+   if [[ -n "$backup" ]]; then
+     cp -a "$backup" "$CONFIG_FILE" || log "错误：恢复旧配置失败：$CONFIG_FILE"
+   else
+     rm -f "$CONFIG_FILE"
+   fi
+   if (( had_service )); then
+     cp -a "$service_backup" "$SERVICE_FILE" || log "错误：恢复旧服务文件失败：$SERVICE_FILE"
+   else
+     rm -f "$SERVICE_FILE"
+     systemctl disable xrayH-ipv6.service >/dev/null 2>&1 || true
+   fi
+   systemctl daemon-reload || log "警告：回滚后的 systemd daemon-reload 失败"
+   if (( had_service )); then
+     systemctl restart xrayH-ipv6.service || log "警告：旧服务恢复启动失败，请检查 journalctl -u xrayH-ipv6.service"
+   fi
+   [[ -n "$service_backup" ]] && rm -f "$service_backup"
+   return 1
+ }
+ if ! systemctl daemon-reload; then
+   rollback_deployment "systemctl daemon-reload"
+   return 1
+ fi
+ if ! systemctl enable xrayH-ipv6.service; then
+   rollback_deployment "systemctl enable"
+   return 1
+ fi
  if ! systemctl restart xrayH-ipv6.service || ! systemctl is-active --quiet xrayH-ipv6.service; then
-   log "服务启动失败，回滚配置和服务文件；查看 journalctl -u xrayH-ipv6.service"
-   if [[ -n "$backup" ]]; then cp -a "$backup" "$CONFIG_FILE"; else rm -f "$CONFIG_FILE"; fi
-   if (( had_service )); then cp -a "$service_backup" "$SERVICE_FILE"; else rm -f "$SERVICE_FILE"; systemctl disable xrayH-ipv6.service >/dev/null 2>&1 || true; fi
-   systemctl daemon-reload; systemctl restart xrayH-ipv6.service || true
-   [[ -n "$service_backup" ]] && rm -f "$service_backup"; return 1
+   rollback_deployment "服务重启或运行状态检查"
+   return 1
  fi
  [[ -n "$service_backup" ]] && rm -f "$service_backup"
  log "已配置：公网 IPv4 入站 $INBOUND_IPV4:$INBOUND_PORT；直连 IPv6 出站源地址 $EGRESS_IPV6"
