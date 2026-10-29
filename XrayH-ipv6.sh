@@ -13,23 +13,23 @@ log() { printf '[XrayH-ipv6] %s\n' "$*"; }
 die() { log "错误：$*" >&2; return 1; }
 valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); }
 valid_uuid() { [[ "$1" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]]; }
-valid_local_global_ipv6() {
-  local addr="$1"
+valid_global_ipv6_literal() {
   command -v python3 >/dev/null 2>&1 || return 1
-  python3 - "$addr" <<'PYIPV6'
-import ipaddress, sys, subprocess
+  python3 - "$1" <<'PYIPV6'
+import ipaddress, sys
 try:
     ip = ipaddress.IPv6Address(sys.argv[1])
     if not ip.is_global or ip.is_multicast or ip.is_loopback or ip.is_link_local or ip.is_unspecified:
         raise ValueError("not global unicast")
-    raw = subprocess.check_output(["ip", "-o", "-6", "addr", "show", "scope", "global"], text=True)
-    assigned = {line.split()[3].split("/")[0].split("%")[0] for line in raw.splitlines() if len(line.split()) > 3}
-    if str(ip) not in assigned:
-        raise ValueError("address not assigned to this host")
 except Exception as exc:
-    print(f"IPv6 地址无效或未配置在本机：{exc}", file=sys.stderr)
+    print(f"IPv6 地址无效：{exc}", file=sys.stderr)
     sys.exit(1)
 PYIPV6
+}
+valid_local_global_ipv6() {
+  valid_global_ipv6_literal "$1" || return 1
+  command -v ip >/dev/null 2>&1 || return 1
+  ip -o -6 addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep -Fxq "$1"
 }
 detect_global_ipv6() {
   command -v ip >/dev/null 2>&1 || return 1
@@ -52,7 +52,7 @@ generate_config() {
 
   case "$ip" in socks|http|vmess) ;; *) die "本地入站只支持 socks/http/vmess"; return 1 ;; esac
   valid_port "$iport" || { die "本地监听端口无效"; return 1; }
-  valid_local_global_ipv6 "$listen" || { die "监听地址必须是已配置在本机网卡上的公网全局 IPv6 地址"; return 1; }
+  valid_global_ipv6_literal "$listen" || { die "监听地址必须是有效的公网全局 IPv6 地址"; return 1; }
   case "$up" in socks|http|vmess|vless|trojan|shadowsocks) ;; *) die "上游只支持 socks/http/vmess/vless/trojan/shadowsocks"; return 1 ;; esac
   [[ -n "$address" ]] || { die "上游地址不能为空"; return 1; }
   valid_port "$port" || { die "上游端口无效"; return 1; }
@@ -106,6 +106,7 @@ write_config_and_restart() {
   [[ "$EUID" -eq 0 ]] || { die "请使用 root 运行"; return 1; }
   command -v jq >/dev/null 2>&1 || { die "缺少 jq"; return 1; }
   resolve_xray_bin || return 1
+  valid_local_global_ipv6 "$INBOUND_LISTEN" || { die "监听地址必须是已配置在本机网卡上的公网全局 IPv6 地址"; return 1; }
   local temp backup="" group
   group="$(id -gn nobody 2>/dev/null || id -gn)"
   install -d -o root -g "$group" -m 0750 "$CONFIG_DIR"
