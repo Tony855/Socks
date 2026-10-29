@@ -63,7 +63,7 @@ generate_config() {
     } + (if $ip=="vmess" then {streamSettings:{network:"ws",wsSettings:{path:"/ws"}}} else {} end);
     def outbound: {tag:"upstream-proxy",protocol:$up,
       settings: if $up=="socks" then {address:$address,port:$port} + (if $user!="" then {user:$user,pass:$pass} else {} end)
-      elif $up=="http" then {servers:[{address:$address,port:$port} + (if $user!="" then {users:[{user:$user,pass:$pass}]} else {} end)]}
+      elif $up=="http" then {address:$address,port:$port} + (if $user!="" then {user:$user,pass:$pass} else {} end)
       elif $up=="vmess" then {vnext:[{address:$address,port:$port,users:[{id:$uuid,alterId:0,security:"auto"}]}]}
       elif $up=="vless" then {vnext:[{address:$address,port:$port,users:[{id:$uuid,encryption:"none"} + (if $flow!="" then {flow:$flow} else {} end)]}]}
       elif $up=="trojan" then {address:$address,port:$port,password:$pass}
