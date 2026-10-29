@@ -104,5 +104,19 @@ grep -Fxq 'old-config' "$CONFIG_FILE" || { echo 'FAIL: restart failure did not r
 grep -Fxq 'old-service' "$SERVICE_FILE" || { echo 'FAIL: restart failure did not restore service unit' >&2; exit 1; }
 echo 'PASS: mocked restart failure restored prior config and service unit'
 
-grep -Fq 'backup="$CONFIG_FILE.bak.$(date +%Y%m%d_%H%M%S).$$"' "$script" || { echo 'FAIL: backup path must include a collision-resistant suffix' >&2; exit 1; }
+# First-install failure must remove candidate files because no previous deployment exists.
+unset FAIL_SYSTEMCTL_RESTART
+export FAIL_SYSTEMCTL_ENABLE=1
+rm -f "$CONFIG_FILE" "$SERVICE_FILE"
+: > "$SYSTEMCTL_CALL_LOG"
+if write_config_and_restart; then
+  echo 'FAIL: first deployment unexpectedly succeeded when enable failed' >&2
+  exit 1
+fi
+[[ ! -e "$CONFIG_FILE" ]] || { echo 'FAIL: first-install rollback left candidate config behind' >&2; exit 1; }
+[[ ! -e "$SERVICE_FILE" ]] || { echo 'FAIL: first-install rollback left candidate service unit behind' >&2; exit 1; }
+grep -Fxq 'disable xrayH-ipv6.service' "$SYSTEMCTL_CALL_LOG" || { echo 'FAIL: first-install rollback did not disable candidate service' >&2; exit 1; }
+echo 'PASS: first-install failure removed candidate files and disabled candidate service'
+
+grep -Fq 'backup="$CONFIG_FILE.bak.$(date +%Y%m%d_%H%M%S).$"' "$script" || { echo 'FAIL: backup path must include a collision-resistant suffix' >&2; exit 1; }
 echo 'PASS: config backup path includes a collision-resistant suffix'
