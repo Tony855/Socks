@@ -29,6 +29,12 @@ if [[ "${FAIL_SERVICE_MV:-0}" == 1 && "${3:-}" == "${SERVICE_FILE:-}" ]]; then e
 exec /bin/mv "$@"
 MOCK_MV
 chmod +x "$tmp/bin/mv"
+cat > "$tmp/bin/mktemp" <<'MOCK_MKTEMP'
+#!/usr/bin/env bash
+if [[ "${FAIL_SERVICE_MKTEMP:-0}" == 1 && "${1:-}" == "${SERVICE_FILE:-}.XXXXXX" ]]; then exit 1; fi
+exec /usr/bin/mktemp "$@"
+MOCK_MKTEMP
+chmod +x "$tmp/bin/mktemp"
 export SERVICE_FILE
 export PATH="$tmp/bin:$PATH"
 export SYSTEMCTL_CALL_LOG="$tmp/systemctl.log"
@@ -46,6 +52,23 @@ INBOUND_USER=test
 INBOUND_PASS=test
 INBOUND_UUID=11111111-1111-4111-8111-111111111111
 EGRESS_IPV6=2001:4860:4860::1
+
+# Inject failure creating the staged service unit; preserve the old deployment and clean temp files.
+export FAIL_SERVICE_MKTEMP=1
+printf 'old-config\n' > "$CONFIG_FILE"
+printf 'old-service\n' > "$SERVICE_FILE"
+if write_config_and_restart; then
+  echo 'FAIL: deployment unexpectedly succeeded when service temp creation failed' >&2
+  exit 1
+fi
+grep -Fxq 'old-config' "$CONFIG_FILE" || { echo 'FAIL: service temp creation failure changed config' >&2; exit 1; }
+grep -Fxq 'old-service' "$SERVICE_FILE" || { echo 'FAIL: service temp creation failure changed service unit' >&2; exit 1; }
+if find "$CONFIG_DIR" -maxdepth 1 -name '.service.*' -print -quit | grep -q .; then
+  echo 'FAIL: service temp creation failure left a staged backup' >&2
+  exit 1
+fi
+echo 'PASS: service temp creation failure preserved deployment and cleaned backup'
+unset FAIL_SERVICE_MKTEMP
 
 # Inject service-unit atomic-move failure; restore config and remove the staged backup.
 unset FAIL_SYSTEMCTL_ENABLE FAIL_SYSTEMCTL_DAEMON_RELOAD FAIL_SYSTEMCTL_RESTART
