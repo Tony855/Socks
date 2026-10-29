@@ -38,6 +38,7 @@ chmod +x "$tmp/bin/mktemp"
 cat > "$tmp/bin/cp" <<'MOCK_CP'
 #!/usr/bin/env bash
 if [[ "${1:-}" == "-a" && "${FAIL_CONFIG_CP:-0}" == 1 && "${2:-}" == "${CONFIG_FILE:-}" ]]; then exit 1; fi
+if [[ "${1:-}" == "-a" && "${FAIL_CONFIG_RESTORE:-0}" == 1 && "${3:-}" == "${CONFIG_FILE:-}" && "${2:-}" != "${CONFIG_FILE:-}" ]]; then exit 1; fi
 if [[ "${1:-}" == "-a" && "${FAIL_SERVICE_CP:-0}" == 1 && "${2:-}" == "${SERVICE_FILE:-}" && "${3:-}" == *"/.service."* ]]; then exit 1; fi
 exec /bin/cp "$@"
 MOCK_CP
@@ -188,6 +189,23 @@ if find "$CONFIG_DIR" -maxdepth 1 -name '.service.*' -print -quit | grep -q .; t
 fi
 echo 'PASS: service-unit move failure restored config and cleaned temporary backup'
 unset FAIL_SERVICE_MV
+
+# If config restoration itself fails after service-unit move failure, preserve the backup and report it.
+export FAIL_SERVICE_MV=1 FAIL_CONFIG_RESTORE=1
+printf 'old-config\\n' > "$CONFIG_FILE"
+printf 'old-service\\n' > "$SERVICE_FILE"
+if write_config_and_restart > "$tmp/move-restore-failure.log" 2>&1; then
+  echo 'FAIL: deployment unexpectedly succeeded when config restoration failed' >&2
+  exit 1
+fi
+grep -Fq '恢复旧配置失败' "$tmp/move-restore-failure.log" || { echo 'FAIL: failed config restoration was not reported' >&2; cat "$tmp/move-restore-failure.log" >&2; exit 1; }
+grep -Fq '备份保留在' "$tmp/move-restore-failure.log" || { echo 'FAIL: backup retention path was not reported' >&2; cat "$tmp/move-restore-failure.log" >&2; exit 1; }
+find "$CONFIG_DIR" -maxdepth 1 -name 'config.json.bak.*' -print -quit | grep -q . || { echo 'FAIL: failed restoration discarded the recovery backup' >&2; exit 1; }
+echo 'PASS: failed restoration is reported and recovery backup is retained'
+unset FAIL_SERVICE_MV FAIL_CONFIG_RESTORE
+rm -f "$CONFIG_DIR"/config.json.bak.*
+printf 'old-config\n' > "$CONFIG_FILE"
+printf 'old-service\n' > "$SERVICE_FILE"
 
 # Inject enable failure; deployment must fail and restore both previous files.
 export FAIL_SYSTEMCTL_ENABLE=1

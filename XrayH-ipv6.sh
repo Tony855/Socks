@@ -168,9 +168,25 @@ UNIT
  fi
  mv -f "$temp" "$CONFIG_FILE"
  if ! mv -f "$service_temp" "$SERVICE_FILE"; then
-   if [[ -n "$backup" ]]; then cp -a "$backup" "$CONFIG_FILE"; else rm -f "$CONFIG_FILE"; fi
+   local restore_failed=0
+   log "错误：替换服务文件失败，开始恢复配置文件"
+   if [[ -n "$backup" ]]; then
+     if ! cp -a "$backup" "$CONFIG_FILE"; then
+       log "严重错误：服务文件替换失败后恢复旧配置失败；备份保留在 $backup"
+       restore_failed=1
+     fi
+   elif ! rm -f "$CONFIG_FILE"; then
+     log "严重错误：首次部署服务文件替换失败后清理候选配置失败"
+     restore_failed=1
+   fi
    rm -f "$service_temp"
+   if (( restore_failed )); then
+     log "严重错误：部署未完成且回滚不完整；请人工核对配置文件和备份"
+     return 1
+   fi
    [[ -n "$service_backup" ]] && rm -f "$service_backup"
+   [[ -n "$backup" ]] && rm -f "$backup"
+   log "服务文件替换失败；旧配置已恢复"
    return 1
  fi
  # Roll back both files if any systemd operation fails; never leave a failed
