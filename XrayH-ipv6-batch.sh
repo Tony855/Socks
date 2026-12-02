@@ -178,7 +178,7 @@ discover_pool(){
  discover_ipv6
  log "开始验证每个 IPv6 的独立出口"
  validate_egress_pool
- (( 10#$PORT_BASE + \${#VALIDATED[@]} - 1 <= 65535 )) || die "IPv6 数量超出 TCP 端口范围"
+ (( 10#$PORT_BASE + ${#VALIDATED[@]} - 1 <= 65535 )) || die "IPv6 数量超出 TCP 端口范围"
 }
 snapshot_deployment(){
  local backup_dir="$1"
