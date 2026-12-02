@@ -211,6 +211,9 @@ echo 'PASS: service-unit move failure restored config and cleaned temporary back
 unset FAIL_SERVICE_MV
 
 # Config replacement failure must leave the previous deployment untouched and clean staged files.
+# Earlier deliberate rollback-failure cases retain recovery backups; compare against the
+# pre-test set so this assertion only detects a backup leaked by this operation.
+before_config_backups="$(find "$CONFIG_DIR" -maxdepth 1 -name 'config.json.bak.*' -print | sort)"
 export FAIL_CONFIG_MV=1
 printf 'old-config\n' > "$CONFIG_FILE"
 printf 'old-service\n' > "$SERVICE_FILE"
@@ -221,7 +224,8 @@ fi
 grep -Fxq 'old-config' "$CONFIG_FILE" || { echo 'FAIL: config replacement failure changed old config' >&2; exit 1; }
 grep -Fxq 'old-service' "$SERVICE_FILE" || { echo 'FAIL: config replacement failure changed old service' >&2; exit 1; }
 ! compgen -G "$CONFIG_DIR/.config.*.json" >/dev/null || { echo 'FAIL: config replacement failure left staged config' >&2; exit 1; }
-! compgen -G "$CONFIG_DIR/config.json.bak.*" >/dev/null || { echo 'FAIL: config replacement failure left unnecessary backup' >&2; exit 1; }
+after_config_backups="$(find "$CONFIG_DIR" -maxdepth 1 -name 'config.json.bak.*' -print | sort)"
+[[ "$after_config_backups" == "$before_config_backups" ]] || { echo 'FAIL: config replacement failure leaked a new backup' >&2; exit 1; }
 echo 'PASS: config replacement failure preserved prior deployment and cleaned staged files'
 unset FAIL_CONFIG_MV
 
