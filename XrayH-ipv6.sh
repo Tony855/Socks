@@ -13,7 +13,7 @@ log() { printf '[XrayH-ipv6] %s\n' "$*"; }
 die() { log "错误：$*" >&2; return 1; }
 valid_port() {
   [[ "$1" =~ ^[0-9]{1,5}$ ]] || return 1
-  (( 10#$1 >= 1 && 10#$1 <= 65535 ))
+  (( 10#$1 >= 1024 && 10#$1 <= 65535 ))
 }
 valid_uuid() { [[ "$1" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]]; }
 valid_global_ipv4() {
