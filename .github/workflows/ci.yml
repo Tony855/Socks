@@ -22,6 +22,7 @@ jobs:
           bash -n Xraysocks-DFauth.sh
           bash -n XrayL.sh
           bash -n XrayH-ipv6.sh
+          bash -n XrayH-ipv6-batch.sh
       - name: Check version consistency
         shell: bash
         run: |
@@ -38,6 +39,8 @@ jobs:
           ! grep -Fq 'hostname -I' XrayL.sh
           ! grep -Fq 'rm -rf /var/log/xrayL' Xraysocks-DFauth.sh
           grep -Fq 'touch /var/log/xrayL/access.log /var/log/xrayL/error.log' Xraysocks-DFauth.sh
+      - name: XrayH IPv6 batch installer architecture tests
+        run: bash tests/test_xrayh_ipv6_batch.sh XrayH-ipv6-batch.sh
       - name: Public IPv4 and exporter tests
         run: bash tests/test_public_ip.sh Xraysocks-DFauth.sh
       - name: Runtime config merge tests
@@ -55,6 +58,12 @@ jobs:
           chmod 0755 /tmp/xray-core
           test "$(/tmp/xray-core version | head -n 1 | awk '{print $2}')" = "26.11.9"
           echo "XRAY_BIN=/tmp/xray-core" >> "$GITHUB_ENV"
+      - name: XrayH IPv6 batch generated config validation
+        shell: bash
+        run: bash tests/test_xrayh_ipv6_batch_config.sh XrayH-ipv6-batch.sh
+      - name: XrayH IPv6 batch deployment rollback integration
+        shell: bash
+        run: sudo bash tests/test_xrayh_ipv6_batch_rollback.sh XrayH-ipv6-batch.sh
       - name: XrayH IPv6 and multi-protocol tests
         shell: bash
         run: |
