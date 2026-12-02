@@ -51,7 +51,7 @@ for _ in range(100):
 else:sys.exit("VMess server listener failed")
 PY
 jq -n --arg id "$uuid" --argjson sp "$server_port" --argjson cp "$client_port" '{
- log:{loglevel:"warning"},
+ log:{loglevel:"debug"},
  inbounds:[{listen:"127.0.0.1",port:$cp,protocol:"socks",settings:{auth:"noauth",udp:false}}],
  outbounds:[{protocol:"vmess",settings:{vnext:[{address:"127.0.0.1",port:$sp,users:[{id:$id,alterId:0,security:"auto"}]}]},streamSettings:{network:"tcp"}}]
 }' > "$tmp/client.json"
@@ -66,6 +66,6 @@ for _ in range(100):
 else:sys.exit("VMess client SOCKS listener failed")
 PY
 got="$(curl -fsS --max-time 12 --proxy "socks5h://127.0.0.1:$client_port" "http://[::1]:$echo_port/")" || {
- cat "$tmp/server.log" "$tmp/client.log" >&2; exit 1; }
+ cat "$tmp/server.log" "$tmp/client.log" "$tmp/server-error.log" "$tmp/server-access.log" >&2; exit 1; }
 [[ "$got" == vmess-e2e-ipv6-ok ]] || { echo "Unexpected response: $got" >&2; exit 1; }
 echo "PASS: real Xray VMess client -> IPv4 server ingress -> IPv6-only target (::1)"
