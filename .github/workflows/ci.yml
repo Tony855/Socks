@@ -61,6 +61,9 @@ jobs:
       - name: XrayH IPv6 batch generated config validation
         shell: bash
         run: bash tests/test_xrayh_ipv6_batch_config.sh XrayH-ipv6-batch.sh
+      - name: XrayH IPv6 batch deployment rollback integration
+        shell: bash
+        run: sudo bash tests/test_xrayh_ipv6_batch_rollback.sh XrayH-ipv6-batch.sh
       - name: XrayH IPv6 and multi-protocol tests
         shell: bash
         run: |
