@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 script="$1"
+xray_bin_override="${2:-${XRAY_BIN:-}}"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 command -v jq >/dev/null
 source "$script"
+[[ -n "$xray_bin_override" ]] && XRAY_BIN="$xray_bin_override"
 pass=0
 fail() { echo "FAIL: $*" >&2; exit 1; }
 # Exercise the real listener probe against a temporary loopback TCP server.
