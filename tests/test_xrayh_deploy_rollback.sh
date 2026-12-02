@@ -72,7 +72,7 @@ check_xray_listener() {
   [[ "${FAIL_XRAY_LISTENER:-0}" != 1 ]]
 }
 check_xray_egress() {
-  printf 'egress-check\\n' >> "$SYSTEMCTL_CALL_LOG"
+  printf 'egress-check\n' >> "$SYSTEMCTL_CALL_LOG"
   [[ "${FAIL_XRAY_EGRESS:-0}" != 1 ]]
 }
 INBOUND_PROTOCOL=socks
@@ -196,8 +196,8 @@ unset FAIL_SERVICE_MV
 
 # If config restoration itself fails after service-unit move failure, preserve the backup and report it.
 export FAIL_SERVICE_MV=1 FAIL_CONFIG_RESTORE=1
-printf 'old-config\\n' > "$CONFIG_FILE"
-printf 'old-service\\n' > "$SERVICE_FILE"
+printf 'old-config\n' > "$CONFIG_FILE"
+printf 'old-service\n' > "$SERVICE_FILE"
 if write_config_and_restart > "$tmp/move-restore-failure.log" 2>&1; then
   echo 'FAIL: deployment unexpectedly succeeded when config restoration failed' >&2
   exit 1
@@ -270,8 +270,8 @@ unset FAIL_XRAY_LISTENER
 # An IPv6 egress failure must also restore the prior deployment.
 unset FAIL_SYSTEMCTL_ENABLE FAIL_SYSTEMCTL_DAEMON_RELOAD FAIL_SYSTEMCTL_RESTART
 export FAIL_XRAY_EGRESS=1
-printf 'old-config\\n' > "$CONFIG_FILE"
-printf 'old-service\\n' > "$SERVICE_FILE"
+printf 'old-config\n' > "$CONFIG_FILE"
+printf 'old-service\n' > "$SERVICE_FILE"
 if write_config_and_restart > "$tmp/egress-failure.log" 2>&1; then
   echo 'FAIL: deployment unexpectedly succeeded when IPv6 egress verification failed' >&2
   exit 1
