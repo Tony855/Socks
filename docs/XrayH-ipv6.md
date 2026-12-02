@@ -12,13 +12,13 @@ Version: `1.2.0` (release candidate)
 → `freedom` 直连出站，`sendThrough` 指定本机公网 IPv6 地址
 → 目标网站；响应沿连接返回客户端。
 
-**IPv4 只作为客户端入口，出站明确绑定 IPv6 源地址；不存在上游代理或 IPv4 上游地址。** 本机绑定模式要求公网 IPv4 配置在本机网卡；NAT 模式允许公网 IPv4 是上游映射地址，本机只绑定实际本地 IPv4。IPv6 出站源地址必须配置在本机网卡。目标网站必须有可用 IPv6 地址；DNS 目标地址策略由 outbound 的 `targetStrategy` 控制：`UseIPv6` 优先 IPv6，`ForceIPv6` 强制使用 IPv6，IPv4-only 目标在强制模式下无法连接。默认采用 `ForceIPv6`。
+**IPv4 只作为客户端入口，出站明确绑定 IPv6 源地址；不存在上游代理或 IPv4 上游地址。** 本机绑定模式要求公网 IPv4 配置在本机网卡；NAT 模式允许公网 IPv4 是上游映射地址，本机只绑定实际本地 IPv4。IPv6 出站源地址必须配置在本机网卡。目标网站必须有可用 IPv6 地址；DNS 目标地址策略由 `streamSettings.sockopt.domainStrategy` 控制：`UseIPv6` 优先 IPv6，`ForceIPv6` 强制使用 IPv6，IPv4-only 目标在强制模式下无法连接。默认采用 `ForceIPv6`。
 
 ## 支持
 
 - 本地 IPv4 入站：SOCKS5、HTTP、VMess（VMess 使用 TCP）。
 - IPv4 入站支持本机公网地址直接绑定（`local`）和公网 IPv4 经上游 NAT 映射到本机地址（`nat`）；NAT 模式需要用户自行配置端口转发和云防火墙。
-- 出站：Xray freedom 直连，源地址为指定的本机全局 IPv6；通过 outbound `targetStrategy` 选择 `UseIPv6` 或 `ForceIPv6`。
+- 出站：Xray freedom 直连，源地址为指定的本机全局 IPv6；通过 `streamSettings.sockopt.domainStrategy` 选择 `UseIPv6` 或 `ForceIPv6`。
 - 独立配置、systemd 服务和日志路径：`/etc/xrayH-ipv6/config.json`、`xrayH-ipv6.service`、`/var/log/xrayH-ipv6/`。
 - 写入前运行官方 Xray Core 的 `run -test`；原子替换配置并在服务、监听或 IPv6 代理出口验证失败时回滚。
 - SOCKS5/HTTP 部署后通过本地代理访问 `api64.ipify.org`，核对实际出口 IPv6 与配置的源地址；VMess 因需客户端协议栈，自动跳过此项并提示人工验证。
@@ -113,7 +113,7 @@ curl --fail --max-time 10 --proxy socks5h://127.0.0.1:10808 https://ipv4.icanhaz
 
 ### CI VMess 集成测试边界
 
-CI 使用真实 Xray Core 客户端与服务端进行 VMess 握手，并从 IPv4 loopback 入站访问 IPv6-only 的 `::1` HTTP 测试目标。这验证 VMess 协议、认证和 IPv6 出站链路，不等同于真实公网 IPv6 地址、NAT 或云防火墙验证；生产公网测试仍需按上面的步骤执行。
+CI 使用真实 Xray Core 客户端与服务端进行 VMess 握手，并从 IPv4 loopback 入站访问绑定到 loopback 网卡的全局 IPv6 地址 `2606:4700:4700::1111` 测试目标。这验证 VMess 协议、认证和 IPv6 出站链路，不等同于真实公网 IPv6 地址、NAT 或云防火墙验证；生产公网测试仍需按上面的步骤执行。
 
 ## CI
 
