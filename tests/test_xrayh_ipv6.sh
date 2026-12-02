@@ -63,6 +63,7 @@ grep -Fq 'if ! "$XRAY_BIN" run -test -config "$temp"; then' "$script" || fail 'm
 grep -Fq 'mv -f "$temp" "$CONFIG_FILE"' "$script" || fail 'config replacement must be atomic'
 grep -Fq 'sendThrough:$ipv6' "$script" || fail 'egress must bind selected IPv6 source'
 grep -Fq 'targetStrategy:$strategy' "$script" || fail 'egress must use the outbound targetStrategy'
+! grep -Fq -- '--proxy-user' "$script" || fail 'proxy credentials must not be passed on curl command line'
 ! grep -Fq 'routing:{domainStrategy:' "$script" || fail 'routing domainStrategy must not contain outbound DNS policy'
 ! grep -Fq 'upstream-proxy' "$script" || fail 'upstream proxy chain must be removed'
 ! grep -Fq 'sendThrough:"0.0.0.0"' "$script" || fail 'IPv4 egress binding must not return'
@@ -94,7 +95,13 @@ pass=$((pass+6))
 mkdir -p "$tmp/bin"
 cat > "$tmp/bin/curl" <<'CURL'
 #!/usr/bin/env bash
-printf '%s\n' "${MOCK_EGRESS_IP:-2001:4860:4860::8888}"
+config=''
+while (($#)); do
+  if [[ "$1" == --config ]]; then config="$2"; shift 2; else shift; fi
+done
+[[ -f "$config" ]] || exit 2
+grep -Fq 'proxy-user = "test-user:test-pass"' "$config" || exit 3
+printf '%s\n' "\${MOCK_EGRESS_IP:-2001:4860:4860::8888}"
 CURL
 chmod +x "$tmp/bin/curl"
 PATH="$tmp/bin:$PATH"
