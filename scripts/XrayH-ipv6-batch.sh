@@ -574,7 +574,7 @@ install_all(){
 
 rotate_credentials(){
   need_root
-  local selection="\${1:-all}"
+  local selection="${1:-all}"
   [[ -s "$CONFIG_FILE" && -s "$STATE_FILE" && -d "$CLIENT_CONFIG_DIR" ]] || { log "未找到完整部署配置；请先完成安装"; return 1; }
   resolve_xray
   local stage backup had_unit=0 file
@@ -735,7 +735,7 @@ credentials_menu(){
         printf '\n当前实例列表：\n'
         if [[ -f "$STATE_FILE" ]]; then
           while IFS=$'\t' read -r index ipv6 port proto; do
-            printf '  #%s  %-6s  %s:%s  -> %s\n' "$index" "$proto" "\${PUBLIC_IPV4:-公网IPv4}" "$port" "$ipv6"
+            printf '  #%s  %-6s  %s:%s  -> %s\n' "$index" "$proto" "${PUBLIC_IPV4:-公网IPv4}" "$port" "$ipv6"
           done < "$STATE_FILE"
         fi
         read -r -p '输入实例序号: ' instance || return 0
