@@ -3,7 +3,7 @@ set -Eeuo pipefail
 script="${1:-XrayH-ipv6-batch.sh}"
 
 bash -n "$script"
-[[ "$(bash "$script" --version)" == "2.3.0" ]]
+[[ "$(bash "$script" --version)" == "2.4.0" ]]
 bash "$script" --help | grep -Fq -- '--scan'
 bash "$script" --help | grep -Fq -- '--install'
 bash "$script" --help | grep -Fq -- '--rotate-credentials'

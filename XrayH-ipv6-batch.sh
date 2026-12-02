@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # XrayH IPv6 Batch: one public IPv4 ingress, automatically discovered IPv6 egress pool.
-# Version: 2.2.0
+# Version: 2.4.0
 set -Eeuo pipefail
 umask 077
 
-VERSION="2.3.0"
+VERSION="2.4.0"
 CONFIG_DIR="/etc/xrayH-ipv6-batch"
 MANAGER_SETTINGS_FILE="$CONFIG_DIR/manager.env"
 CONFIG_FILE="$CONFIG_DIR/config.json"
@@ -60,12 +60,12 @@ load_manager_settings(){
 load_manager_settings
 usage(){
 cat <<'EOF'
-XrayH IPv6 Batch 2.3.0
+XrayH IPv6 Batch 2.4.0
 自动读取网卡全部可用公网 IPv6：每个 IPv6 对应一个独立入站端口。
 所有客户端连接同一公网 IPv4，使用不同端口选择不同 IPv6 出口。
 
 用法：
-  sudo ./XrayH-ipv6-batch.sh [--menu|--scan|--install|--status|--help]
+  sudo ./XrayH-ipv6-batch.sh [--menu|--scan|--install|--status|--rotate-credentials|--help]
 
 可选环境变量：
   PUBLIC_IPV4       客户端连接的公网 IPv4（自动探测失败时必填）
@@ -684,6 +684,128 @@ service_menu(){
     esac
   done
 }
+
+regenerate_client_configs(){
+  need_root
+  [[ -s "$CONFIG_FILE" && -s "$STATE_FILE" && -d "$CLIENT_CONFIG_DIR" ]] || { log "当前没有完整客户端配置，无法重新生成"; return 1; }
+  resolve_xray
+  local stage backup file
+  stage="$(mktemp -d "$CONFIG_DIR/.clients-stage.XXXXXX")" || die "无法创建客户端暂存目录"
+  backup="$CONFIG_DIR/.clients-backup.$-$RANDOM"
+  [[ ! -e "$backup" ]] || { rm -rf "$stage"; die "客户端备份路径已存在：$backup"; }
+  if ! python3 - "$CONFIG_FILE" "$STATE_FILE" "$CLIENT_CONFIG_DIR" "$stage" <<'PY'
+import json, os, sys
+server_path, state_path, old_dir, stage = sys.argv[1:]
+with open(server_path, encoding="utf-8") as f: server=json.load(f)
+inbounds=server.get("inbounds", [])
+rows=[]
+with open(state_path, encoding="utf-8") as f:
+    for line in f:
+        cols=line.rstrip("\n").split("\t")
+        if len(cols)!=4: raise ValueError("instances.tsv 格式无效")
+        rows.append((int(cols[0]), cols[1], int(cols[2]), cols[3]))
+if not rows: raise ValueError("instances.tsv 没有实例")
+combined_inbounds=[]; combined_outbounds=[]; combined_rules=[]; seen_ports=set()
+for index, ipv6, port, proto in rows:
+    if proto not in ("socks","http","vmess"): raise ValueError(f"实例 {index} 协议不支持")
+    matches=[x for x in inbounds if x.get("port")==port and x.get("protocol")==proto]
+    if len(matches)!=1: raise ValueError(f"实例 {index} 无法唯一匹配服务端入站")
+    inbound=matches[0]; settings=inbound.get("settings", {})
+    old_path=os.path.join(old_dir, f"client-{index:03d}.json")
+    if os.path.islink(old_path) or not os.path.isfile(old_path): raise ValueError(f"缺少安全的原客户端配置：client-{index:03d}.json")
+    with open(old_path, encoding="utf-8") as f: client=json.load(f)
+    client_inbounds=client.get("inbounds"); client_outbounds=client.get("outbounds"); client_rules=client.get("routing", {}).get("rules")
+    if not isinstance(client_inbounds,list) or not client_inbounds or not isinstance(client_outbounds,list) or not client_outbounds or not isinstance(client_rules,list):
+        raise ValueError(f"客户端配置结构无效：client-{index:03d}.json")
+    proxy=next((x for x in client_outbounds if x.get("tag")==f"proxy-out-{index}"), None)
+    if proxy is None: raise ValueError(f"客户端缺少 proxy-out-{index}")
+    old_settings=proxy.get("settings", {})
+    if proto in ("socks","http"):
+        servers=old_settings.get("servers", []); address=servers[0].get("address") if servers else None
+        accounts=settings.get("accounts")
+        if not address or not isinstance(accounts,list) or not accounts: raise ValueError(f"实例 {index} 缺少入口地址或账号")
+        users=[{"user":a["user"],"pass":a["pass"]} for a in accounts if "user" in a and "pass" in a]
+        if not users: raise ValueError(f"实例 {index} 的账号字段不完整")
+        proxy["protocol"]=proto; proxy["settings"]={"servers":[{"address":address,"port":port,"users":users}]}; proxy.pop("streamSettings",None)
+    else:
+        vnext=old_settings.get("vnext", []); address=vnext[0].get("address") if vnext else None
+        clients=settings.get("clients")
+        if not address or not isinstance(clients,list) or not clients: raise ValueError(f"实例 {index} 缺少入口地址或 VMess 客户端")
+        users=[{"id":c["id"],"alterId":c.get("alterId",0),"security":"auto"} for c in clients if "id" in c]
+        if not users: raise ValueError(f"实例 {index} 的 VMess UUID 缺失")
+        proxy["protocol"]="vmess"; proxy["settings"]={"vnext":[{"address":address,"port":port,"users":users}]}
+        proxy["streamSettings"]={"network":inbound.get("streamSettings",{}).get("network","tcp")}
+    path=os.path.join(stage,f"client-{index:03d}.json")
+    with open(path,"w",encoding="utf-8") as f: json.dump(client,f,ensure_ascii=False,indent=2); f.write("\n")
+    os.chmod(path,0o600)
+    combined_inbounds.extend(client_inbounds); combined_outbounds.append(proxy); combined_rules.extend(client_rules)
+    local_port=client_inbounds[0].get("port")
+    if not isinstance(local_port,int) or local_port in seen_ports: raise ValueError("客户端本地监听端口无效或重复")
+    seen_ports.add(local_port)
+combined={"log":{"loglevel":"warning"},"inbounds":combined_inbounds,
+          "outbounds":combined_outbounds+[{"protocol":"freedom","tag":"direct"}],
+          "routing":{"rules":combined_rules}}
+path=os.path.join(stage,"client-all.json")
+with open(path,"w",encoding="utf-8") as f: json.dump(combined,f,ensure_ascii=False,indent=2); f.write("\n")
+os.chmod(path,0o600); os.chmod(stage,0o700)
+PY
+  then rm -rf "$stage"; log "客户端配置重新生成失败，原配置未变更"; return 1; fi
+  for file in "$stage"/client-*.json "$stage/client-all.json"; do
+    [[ -f "$file" ]] || continue
+    if ! "$XRAY_BIN" run -test -config "$file"; then rm -rf "$stage"; log "Xray 校验失败：$(basename "$file")；原配置未变更"; return 1; fi
+  done
+  if ! mv "$CLIENT_CONFIG_DIR" "$backup"; then rm -rf "$stage"; log "无法备份现有客户端目录"; return 1; fi
+  if ! mv "$stage" "$CLIENT_CONFIG_DIR"; then
+    mv "$backup" "$CLIENT_CONFIG_DIR" || log "严重错误：客户端目录恢复失败，备份保留在 $backup"
+    rm -rf "$stage"; log "客户端目录切换失败"; return 1
+  fi
+  rm -rf "$backup"
+  log "客户端配置已重新生成并通过 Xray 校验；服务端运行配置未修改"
+}
+export_client_config(){
+  need_root
+  [[ -d "$CLIENT_CONFIG_DIR" ]] || { log "客户端配置目录不存在"; return 1; }
+  local choice source destination answer
+  choice=""
+  [[ $# -eq 0 ]] || choice="$1"
+  if [[ -z "$choice" ]]; then
+    printf '\n可导出的配置：\n'
+    find "$CLIENT_CONFIG_DIR" -maxdepth 1 -type f -name 'client-*.json' ! -name 'client-all.json' -printf '%f\n' | sort
+    printf 'client-all.json（全部实例）\n'
+    read -r -p "输入实例序号或 all: " choice || return 0
+  fi
+  if [[ "$choice" == all ]]; then source="$CLIENT_CONFIG_DIR/client-all.json"
+  elif [[ "$choice" =~ ^[1-9][0-9]{0,2}$ ]]; then printf -v source '%s/client-%03d.json' "$CLIENT_CONFIG_DIR" "$((10#$choice))"
+  else log "输入无效"; return 1; fi
+  [[ -f "$source" && ! -L "$source" ]] || { log "指定客户端配置不存在或不是普通文件"; return 1; }
+  read -r -p "导出到目标文件绝对路径: " destination || return 0
+  [[ "$destination" == /* && "$destination" != "/" && -d "$(dirname "$destination")" ]] || { log "目标目录不存在或路径无效"; return 1; }
+  [[ ! -L "$destination" ]] || { log "拒绝覆盖符号链接"; return 1; }
+  if [[ -e "$destination" ]]; then read -r -p "目标文件已存在，确认覆盖？输入 yes: " answer || return 0; [[ "$answer" == yes ]] || { log "已取消导出"; return 0; }; fi
+  install -m 0600 -- "$source" "$destination" || { log "导出失败"; return 1; }
+  log "配置已导出：$destination（权限 0600，包含认证信息，请妥善保管）"
+}
+client_config_menu(){
+  need_root
+  while true; do
+    printf '\n========== XrayH 客户端配置管理 ==========\n'
+    printf '  1. 查看实例与配置文件列表（不显示密码）\n'
+    printf '  2. 重新生成全部客户端配置\n'
+    printf '  3. 导出单个实例配置\n'
+    printf '  4. 导出整合配置 client-all.json\n'
+    printf '  0. 返回主菜单\n'
+    read -r -p '请选择: ' choice || return 0
+    case "$choice" in
+      1) show_client_files ;;
+      2) regenerate_client_configs ;;
+      3) export_client_config ;;
+      4) export_client_config all ;;
+      0) return 0 ;;
+      *) log "无效选项" ;;
+    esac
+  done
+}
+
 show_client_files(){
   if [[ ! -d "$CLIENT_CONFIG_DIR" ]]; then
     log "客户端配置目录不存在，请先完成安装"
@@ -788,7 +910,7 @@ interactive_menu(){
       3) status ;;
       4) service_menu ;;
       5) show_logs ;;
-      6) show_client_files ;;
+      6) client_config_menu ;;
       7)
         printf '\nIPv6 并发检测数：%s\n连接超时：%s 秒\n单地址超时：%s 秒\n整批等待上限：%s 秒\n最大实例数：%s\n起始端口：%s\n协议：%s\n' \
           "$IPV6_PROBE_JOBS" "$IPV6_PROBE_CONNECT_TIMEOUT" "$IPV6_PROBE_TIMEOUT" \
