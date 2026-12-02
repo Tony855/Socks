@@ -92,7 +92,7 @@ pass=$((pass+6))
 mkdir -p "$tmp/bin"
 cat > "$tmp/bin/curl" <<'CURL'
 #!/usr/bin/env bash
-printf '%s\\n' "${MOCK_EGRESS_IP:-2001:4860:4860::8888}"
+printf '%s\n' "${MOCK_EGRESS_IP:-2001:4860:4860::8888}"
 CURL
 chmod +x "$tmp/bin/curl"
 PATH="$tmp/bin:$PATH"
