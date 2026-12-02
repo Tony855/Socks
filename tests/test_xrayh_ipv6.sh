@@ -34,6 +34,21 @@ if check_xray_listener >/dev/null 2>&1; then fail 'listener probe accepted a clo
 unset XRAY_LISTENER_ATTEMPTS XRAY_LISTENER_TIMEOUT
 pass=$((pass+2))
 
+# Port validation must stay within the unprivileged systemd service range.
+valid_port 1024 || fail 'unprivileged lower port boundary rejected'
+valid_port 65535 || fail 'maximum TCP port rejected'
+if valid_port 1023; then fail 'privileged port accepted by nobody service'; fi
+if valid_port 65536; then fail 'port above TCP range accepted'; fi
+if valid_port 999999999999999999999; then fail 'oversized port accepted'; fi
+XRAY_BIN=/usr/local/bin/xray
+validate_xray_path || fail 'valid absolute Xray path rejected'
+XRAY_BIN='relative/xray'
+if validate_xray_path >/dev/null 2>&1; then fail 'relative Xray path accepted'; fi
+XRAY_BIN='/tmp/xray binary'
+if validate_xray_path >/dev/null 2>&1; then fail 'whitespace Xray path accepted'; fi
+preflight_dependencies || fail 'required host dependencies unavailable in CI'
+pass=$((pass+9))
+
 INBOUND_PROTOCOL=socks
 INBOUND_IPV4=8.8.8.8
 INBOUND_PORT=21080
