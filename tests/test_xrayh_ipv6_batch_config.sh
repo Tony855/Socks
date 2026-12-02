@@ -7,6 +7,9 @@ trap 'rm -rf "$tmp"' EXIT
 
 XRAYH_BATCH_LIBRARY_ONLY=1 source "$script"
 CONFIG_FILE="$tmp/config.json"
+LOG_DIR="$tmp/log"
+mkdir -p "$LOG_DIR"
+touch "$LOG_DIR/access.log" "$LOG_DIR/error.log"
 LISTEN_IPV4="0.0.0.0"
 PORT_BASE=21080
 PROTOCOL=socks
