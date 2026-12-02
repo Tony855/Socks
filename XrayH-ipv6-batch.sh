@@ -278,6 +278,7 @@ status(){
  else log "尚无部署状态文件"; fi
  systemctl --no-pager --full status xrayH-ipv6-batch.service 2>&1 | sed -n '1,18p' || true
 }
+if [[ "${XRAYH_BATCH_LIBRARY_ONLY:-0}" != 1 ]]; then
 case "${1:---install}" in
  --help|-h) usage ;;
  --version|-v) echo "$VERSION" ;;
@@ -286,3 +287,4 @@ case "${1:---install}" in
  --status) status ;;
  *) usage; die "未知参数：$1" ;;
 esac
+fi
