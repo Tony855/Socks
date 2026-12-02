@@ -84,7 +84,8 @@ for proto in socks http vmess; do
    (.outbounds[0].protocol=="freedom") and
    (.outbounds[0].tag=="direct-ipv6") and
    (.outbounds[0].sendThrough=="2001:4860:4860::8888") and
-   (.outbounds[0].sockopt.domainStrategy=="UseIPv6") and
+   (.outbounds[0].streamSettings.sockopt.domainStrategy=="ForceIPv6") and
+   (.routing|has("domainStrategy")|not) and
    (.routing.rules[0].outboundTag=="direct-ipv6") and
    (.routing.rules[0].inboundTag==["ipv4-in"])
  ' "$tmp/$proto.json" >/dev/null || fail "$proto architecture invariant"
@@ -101,6 +102,13 @@ if [[ -n "${XRAY_BIN:-}" && -x "$XRAY_BIN" ]]; then
 else
  echo "SKIP: XRAY_BIN unavailable; real-core config validation not run"
 fi
+
+# The explicit compatibility mode may prefer IPv6 but can fall back to AsIs.
+EGRESS_IPV6_STRATEGY=UseIPv6
+generate_config > "$tmp/socks-prefer-ipv6.json" || fail 'UseIPv6 generation'
+jq -e '.outbounds[0].streamSettings.sockopt.domainStrategy=="UseIPv6"' "$tmp/socks-prefer-ipv6.json" >/dev/null || fail 'UseIPv6 compatibility strategy'
+EGRESS_IPV6_STRATEGY=ForceIPv6
+pass=$((pass+2))
 jq -e '.inbounds[0].settings.accounts[0]=={user:"test-user",pass:"p@ss:/?#"} and .inbounds[0].settings.udp==false' "$tmp/socks.json" >/dev/null || fail 'SOCKS auth/UDP settings'
 INBOUND_PROTOCOL=http
 generate_config > "$tmp/http-auth.json"
@@ -120,6 +128,11 @@ INBOUND_PROTOCOL=vmess; INBOUND_UUID=bad-uuid
 if generate_config >/dev/null 2>&1; then fail 'invalid VMess UUID accepted'; fi
 INBOUND_UUID=11111111-1111-4111-8111-111111111111; INBOUND_PORT=0
 if generate_config >/dev/null 2>&1; then fail 'invalid port accepted'; fi
+INBOUND_UUID=11111111-1111-4111-8111-111111111111; INBOUND_PORT=1023
+if generate_config >/dev/null 2>&1; then fail 'privileged port accepted for nobody service'; fi
+INBOUND_PORT=21080; EGRESS_IPV6_STRATEGY=IPv4
+if generate_config >/dev/null 2>&1; then fail 'unsupported IPv6 strategy accepted'; fi
+EGRESS_IPV6_STRATEGY=ForceIPv6
 INBOUND_PORT=21080; EGRESS_IPV6=fe80::1
 if generate_config >/dev/null 2>&1; then fail 'link-local IPv6 egress accepted'; fi
 EGRESS_IPV6=2001:4860:4860::8888; INBOUND_IPV4=2001:4860:4860::8888

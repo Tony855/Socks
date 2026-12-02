@@ -1,3 +1,11 @@
+## XrayH-ipv6.sh 1.2.0 - 2026-12-02
+- Fix the Xray freedom outbound JSON: configure IPv6 domain strategy under `streamSettings.sockopt` and remove the invalid routing-level strategy.
+- Default to `ForceIPv6` fail-closed behavior; expose `UseIPv6` only as an explicit compatibility mode.
+- Stop candidate processes during rollback, restore prior active/enabled state, retain backups after incomplete recovery, and never restart an unverified candidate.
+- Require explicit acknowledgement before exposing plaintext public inbounds; document the need for host/cloud firewall source allowlists.
+- Expand real-core config and mocked systemd rollback regression coverage.
+- Document the VMess deprecation warning emitted by current Xray Core and the need to migrate new deployments to a modern encrypted transport.
+
 # Changelog
 
 ## 2.5.2 - 2026-10-29

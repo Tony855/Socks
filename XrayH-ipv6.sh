@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # XrayH: public IPv4 inbound, direct IPv6 egress. Independent of legacy scripts.
-# Version: 1.1.0
+# Version: 1.2.0
 set -Eeuo pipefail
-SCRIPT_VERSION="1.1.0"
+SCRIPT_VERSION="1.2.0"
 CONFIG_DIR="/etc/xrayH-ipv6"
 CONFIG_FILE="$CONFIG_DIR/config.json"
 SERVICE_FILE="/etc/systemd/system/xrayH-ipv6.service"
@@ -11,7 +11,12 @@ XRAY_BIN="$(printenv XRAY_BIN 2>/dev/null || true)"
 
 log() { printf '[XrayH-ipv6] %s\n' "$*"; }
 die() { log "错误：$*" >&2; return 1; }
-valid_port() { [[ "$1" =~ ^[0-9]+$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 )); }
+valid_port() {
+ local value="${1:-}"
+ [[ "$value" =~ ^[0-9]{1,5}$ ]] || return 1
+ # nobody is unprivileged; do not silently require CAP_NET_BIND_SERVICE.
+ (( 10#$value >= 1024 && 10#$value <= 65535 ))
+}
 valid_uuid() { [[ "$1" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$ ]]; }
 valid_global_ipv4() {
   python3 - "$1" <<'PY'
@@ -60,11 +65,17 @@ is_local_ipv6() {
  ip -o -6 addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep -Fxq -- "$1"
 }
 resolve_xray_bin() {
- if [[ -n "$XRAY_BIN" && -x "$XRAY_BIN" ]]; then return 0; fi
- for candidate in /usr/local/bin/xrayL /usr/local/bin/xray "$(command -v xray 2>/dev/null || true)"; do
-   if [[ -n "$candidate" && -x "$candidate" ]]; then XRAY_BIN="$candidate"; return 0; fi
+ local candidate resolved
+ for candidate in "$XRAY_BIN" /usr/local/bin/xrayL /usr/local/bin/xray "$(command -v xray 2>/dev/null || true)"; do
+   [[ -n "$candidate" && -x "$candidate" && "$candidate" == /* ]] || continue
+   # systemd ExecStart is not a shell: reject unit metacharacters/whitespace.
+   [[ "$candidate" =~ ^/[A-Za-z0-9_./+-]+$ ]] || continue
+   resolved="$(readlink -f -- "$candidate" 2>/dev/null || true)"
+   [[ -n "$resolved" && -x "$resolved" && "$resolved" =~ ^/[A-Za-z0-9_./+-]+$ ]] || continue
+   XRAY_BIN="$resolved"
+   return 0
  done
- die "未找到 Xray 二进制；请先安装 Xray，或设置 XRAY_BIN"
+ die "未找到安全可用的 Xray 绝对路径；请安装 Xray 或设置有效的 XRAY_BIN"
 }
 
 check_xray_listener() {
@@ -87,9 +98,23 @@ sys.exit(1)
 PY
 }
 
+require_public_ingress_ack() {
+  [[ "${INBOUND_ALLOW_INSECURE_PUBLIC:-0}" == "1" ]] && return 0
+  if [[ -t 0 ]]; then
+    local acknowledgement
+    printf '[XrayH-ipv6][安全警告] SOCKS/HTTP/VMess 当前没有 TLS；认证不提供传输加密。\n' >&2
+    read -r -p "请先在云安全组和主机防火墙设置来源 IP 白名单；确认后输入 I-UNDERSTAND： " acknowledgement
+    [[ "$acknowledgement" == "I-UNDERSTAND" ]] || { die "未确认公网入口安全风险，取消部署"; return 1; }
+    return 0
+  fi
+  die "非交互部署默认拒绝未加密公网入口；确认已配置云/主机防火墙来源白名单后，显式设置 INBOUND_ALLOW_INSECURE_PUBLIC=1"
+}
+
 generate_config() {
- local proto="$INBOUND_PROTOCOL" listen="$INBOUND_IPV4" port="$INBOUND_PORT"
+ local proto="${INBOUND_PROTOCOL:-}" listen="${INBOUND_IPV4:-}" port="${INBOUND_PORT:-}"
+ local strategy="${EGRESS_IPV6_STRATEGY:-ForceIPv6}"
  case "$proto" in socks|http|vmess) ;; *) die "本地入站只支持 socks/http/vmess"; return 1 ;; esac
+ case "$strategy" in UseIPv6|ForceIPv6) ;; *) die "EGRESS_IPV6_STRATEGY 只支持 UseIPv6 或 ForceIPv6"; return 1 ;; esac
  valid_global_ipv4 "$listen" || { die "入站必须使用公网 IPv4 地址"; return 1; }
  valid_port "$port" || { die "入站端口无效"; return 1; }
  port=$((10#$port))
@@ -98,26 +123,30 @@ generate_config() {
  fi
  if [[ "$proto" == vmess ]] && ! valid_uuid "$INBOUND_UUID"; then die "本地 VMess UUID 无效"; return 1; fi
  valid_global_ipv6 "$EGRESS_IPV6" || { die "IPv6 出站地址无效"; return 1; }
- jq -n --arg proto "$proto" --arg listen "$listen" --arg user "$INBOUND_USER" --arg pass "$INBOUND_PASS" --arg uuid "$INBOUND_UUID" --arg ipv6 "$EGRESS_IPV6" --argjson port "$port" '
+ jq -n --arg proto "$proto" --arg listen "$listen" --arg user "$INBOUND_USER" --arg pass "$INBOUND_PASS" --arg uuid "$INBOUND_UUID" --arg ipv6 "$EGRESS_IPV6" --arg strategy "$strategy" --argjson port "$port" '
    {log:{loglevel:"warning",access:"/var/log/xrayH-ipv6/access.log",error:"/var/log/xrayH-ipv6/error.log"},
     inbounds:[{listen:$listen,port:$port,protocol:$proto,tag:"ipv4-in",
       settings:(if $proto=="socks" then {auth:"password",accounts:[{user:$user,pass:$pass}],udp:false}
         elif $proto=="http" then {accounts:[{user:$user,pass:$pass}]}
         else {clients:[{id:$uuid,alterId:0}]} end)}
       + (if $proto=="vmess" then {streamSettings:{network:"tcp"}} else {} end)],
-    outbounds:[{protocol:"freedom",tag:"direct-ipv6",sendThrough:$ipv6,sockopt:{domainStrategy:"UseIPv6"}}],
-    routing:{domainStrategy:"UseIPv6",rules:[{type:"field",inboundTag:["ipv4-in"],outboundTag:"direct-ipv6"}]}}'
+    outbounds:[{protocol:"freedom",tag:"direct-ipv6",sendThrough:$ipv6,streamSettings:{sockopt:{domainStrategy:$strategy}}}],
+    routing:{rules:[{type:"field",inboundTag:["ipv4-in"],outboundTag:"direct-ipv6"}]}}'
 }
 
 write_config_and_restart() {
  [[ "$EUID" -eq 0 ]] || { die "请使用 root 运行"; return 1; }
- command -v jq >/dev/null 2>&1 || { die "缺少 jq"; return 1; }
- command -v ip >/dev/null 2>&1 || { die "缺少 iproute2"; return 1; }
+ require_public_ingress_ack || return 1
+ for required in jq ip python3 systemctl install mktemp readlink getent id chown chmod touch cp mv rm cat date awk cut grep; do
+   command -v "$required" >/dev/null 2>&1 || { die "缺少必要命令：$required"; return 1; }
+ done
+ getent passwd nobody >/dev/null 2>&1 || { die "系统缺少 nobody 用户，拒绝创建无法启动的服务"; return 1; }
  resolve_xray_bin || return 1
  is_local_ipv4 "$INBOUND_IPV4" || { die "入站 IPv4 必须是已配置在本机网卡上的公网 IPv4"; return 1; }
  is_local_ipv6 "$EGRESS_IPV6" || { die "IPv6 出站地址必须是已配置在本机网卡上的公网 IPv6"; return 1; }
  local group temp backup="" service_temp="" service_backup="" had_service=0
- group="$(id -gn nobody 2>/dev/null || id -gn)"
+ local service_was_active=0 service_was_enabled=0
+ group="$(id -gn nobody 2>/dev/null)" || { die "无法确定 nobody 用户组"; return 1; }
  install -d -o root -g "$group" -m 0750 "$CONFIG_DIR"
  install -d -o nobody -g "$group" -m 0750 "$LOG_DIR"
  touch "$LOG_DIR/access.log" "$LOG_DIR/error.log"
@@ -131,7 +160,13 @@ write_config_and_restart() {
  fi
  if ! "$XRAY_BIN" run -test -config "$temp"; then rm -f "$temp"; die "Xray 配置校验失败；现有配置未改动"; return 1; fi
  if [[ -f "$CONFIG_FILE" ]]; then backup="$CONFIG_FILE.bak.$(date +%Y%m%d_%H%M%S).${BASHPID}"; cp -a "$CONFIG_FILE" "$backup" || { rm -f "$temp" "$backup"; die "备份旧配置失败"; return 1; }; fi
- if [[ -f "$SERVICE_FILE" ]]; then service_backup="$(mktemp "$CONFIG_DIR/.service.XXXXXX")"; cp -a "$SERVICE_FILE" "$service_backup" || { rm -f "$temp" "$service_backup" "$backup"; die "备份旧服务文件失败"; return 1; }; had_service=1; fi
+ if [[ -f "$SERVICE_FILE" ]]; then
+   service_backup="$(mktemp "$CONFIG_DIR/.service.XXXXXX")"
+   cp -a "$SERVICE_FILE" "$service_backup" || { rm -f "$temp" "$service_backup" "$backup"; die "备份旧服务文件失败"; return 1; }
+   had_service=1
+   systemctl is-active --quiet xrayH-ipv6.service && service_was_active=1 || true
+   systemctl is-enabled --quiet xrayH-ipv6.service && service_was_enabled=1 || true
+ fi
  if ! service_temp="$(mktemp "${SERVICE_FILE}.XXXXXX")"; then
    rm -f "$temp"
    [[ -n "$service_backup" ]] && rm -f "$service_backup"
@@ -192,45 +227,74 @@ UNIT
  # Roll back both files if any systemd operation fails; never leave a failed
  # candidate unit/config installed after daemon-reload, enable, or restart errors.
  rollback_deployment() {
-   local reason="$1" rollback_failed=0
-   log "部署失败（$reason），开始恢复旧配置和服务文件"
+   local reason="$1" rollback_failed=0 config_restored=1 service_restored=1
+   log "部署失败（$reason），先停止候选服务并恢复旧状态"
+   # A stop error is harmless only when systemd confirms the unit is not active.
+   if ! systemctl stop xrayH-ipv6.service >/dev/null 2>&1; then
+     if systemctl is-active --quiet xrayH-ipv6.service; then
+       log "警告：停止候选服务失败，进程可能仍在运行"
+       rollback_failed=1
+     fi
+   fi
    if [[ -n "$backup" ]]; then
      if ! cp -a "$backup" "$CONFIG_FILE"; then
-       log "错误：恢复旧配置失败：$CONFIG_FILE"
+       log "错误：恢复旧配置失败：$CONFIG_FILE（备份保留：$backup）"
        rollback_failed=1
+       config_restored=0
      fi
    elif ! rm -f "$CONFIG_FILE"; then
      log "错误：清理首次部署候选配置失败：$CONFIG_FILE"
      rollback_failed=1
+     config_restored=0
    fi
    if (( had_service )); then
      if ! cp -a "$service_backup" "$SERVICE_FILE"; then
-       log "错误：恢复旧服务文件失败：$SERVICE_FILE"
+       log "错误：恢复旧服务文件失败：$SERVICE_FILE（备份保留：$service_backup）"
        rollback_failed=1
+       service_restored=0
      fi
    else
      if ! rm -f "$SERVICE_FILE"; then
        log "错误：清理首次部署候选服务文件失败：$SERVICE_FILE"
        rollback_failed=1
-     fi
-     if ! systemctl disable xrayH-ipv6.service >/dev/null 2>&1; then
-       log "警告：禁用首次部署候选服务失败；请检查 systemctl status xrayH-ipv6.service"
-       rollback_failed=1
+       service_restored=0
      fi
    fi
    if ! systemctl daemon-reload; then
      log "警告：回滚后的 systemd daemon-reload 失败"
      rollback_failed=1
+     service_restored=0
    fi
-   if (( had_service )) && ! systemctl restart xrayH-ipv6.service; then
-     log "警告：旧服务恢复启动失败，请检查 journalctl -u xrayH-ipv6.service"
-     rollback_failed=1
-   fi
-   [[ -n "$service_backup" ]] && rm -f "$service_backup"
-   if (( rollback_failed )); then
-     log "严重错误：回滚不完整；请人工核对配置文件、服务文件及 systemd 状态"
+   if (( had_service && config_restored && service_restored )); then
+     if (( service_was_enabled )); then
+       systemctl enable xrayH-ipv6.service >/dev/null 2>&1 || { log "警告：恢复旧服务 enable 状态失败"; rollback_failed=1; }
+     else
+       systemctl disable xrayH-ipv6.service >/dev/null 2>&1 || { log "警告：恢复旧服务 disable 状态失败"; rollback_failed=1; }
+     fi
+     if (( service_was_active )); then
+       systemctl restart xrayH-ipv6.service || { log "警告：旧服务恢复启动失败，请检查 journalctl -u xrayH-ipv6.service"; rollback_failed=1; }
+       systemctl is-active --quiet xrayH-ipv6.service || { log "警告：旧服务恢复后未处于 active 状态"; rollback_failed=1; }
+     else
+       systemctl stop xrayH-ipv6.service >/dev/null 2>&1 || { log "警告：旧服务原本未运行，但恢复后无法确保其停止"; rollback_failed=1; }
+     fi
+   elif (( ! had_service && service_restored )); then
+     systemctl disable xrayH-ipv6.service >/dev/null 2>&1 || { log "警告：禁用首次部署候选服务失败"; rollback_failed=1; }
+     if systemctl is-active --quiet xrayH-ipv6.service; then
+       log "警告：首次部署候选服务仍处于 active 状态"
+       rollback_failed=1
+     fi
    else
-     log "回滚操作已完成；请确认旧服务状态"
+     # Never restart a candidate unit with a config or unit file that failed to restore.
+     log "警告：恢复文件不完整，保持服务停止；禁止启动未确认的候选配置"
+     systemctl disable xrayH-ipv6.service >/dev/null 2>&1 || true
+   fi
+   if (( rollback_failed )); then
+     log "严重错误：回滚不完整；请人工核对配置、服务文件及 systemd 状态"
+     [[ -n "$backup" ]] && log "旧配置备份保留：$backup"
+     [[ -n "$service_backup" ]] && log "旧服务文件备份保留：$service_backup"
+   else
+     [[ -n "$service_backup" ]] && rm -f "$service_backup"
+     log "回滚完成：文件、服务运行状态和启用状态已恢复"
    fi
    return 1
  }
@@ -276,7 +340,15 @@ main() {
  if (( $# == 0 )); then prompt_and_run; return; fi
  case "$1" in
    --version|-v) echo "$SCRIPT_VERSION" ;;
-   --generate-test) generate_config ;;
+   --generate-test)
+     for required_var in INBOUND_PROTOCOL INBOUND_IPV4 INBOUND_PORT EGRESS_IPV6; do
+       [[ -n "${!required_var:-}" ]] || { die "--generate-test 缺少环境变量：$required_var"; return 1; }
+     done
+     INBOUND_USER="${INBOUND_USER:-}"
+     INBOUND_PASS="${INBOUND_PASS:-}"
+     INBOUND_UUID="${INBOUND_UUID:-}"
+     generate_config
+     ;;
    --help|-h) echo "用法：$0 [--version|--generate-test|--help]；公网 IPv4 入站，Xray 直接经本机 IPv6 出站" ;;
    *) die "未知参数：$1"; return 1 ;;
  esac

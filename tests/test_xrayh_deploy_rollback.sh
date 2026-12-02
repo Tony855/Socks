@@ -5,6 +5,16 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 source "$script"
 
+# Public plaintext listeners require an explicit acknowledgement in non-interactive runs.
+unset INBOUND_ALLOW_INSECURE_PUBLIC
+if require_public_ingress_ack </dev/null >/dev/null 2>&1; then
+  echo 'FAIL: non-interactive plaintext ingress passed without acknowledgement' >&2
+  exit 1
+fi
+INBOUND_ALLOW_INSECURE_PUBLIC=1
+require_public_ingress_ack || { echo 'FAIL: explicit plaintext ingress acknowledgement was rejected' >&2; exit 1; }
+export INBOUND_ALLOW_INSECURE_PUBLIC
+
 # Run the actual deployment function against temporary paths and mocked systemd.
 CONFIG_DIR="$tmp/etc/xrayH-ipv6"
 CONFIG_FILE="$CONFIG_DIR/config.json"
@@ -16,10 +26,36 @@ printf 'old-service\n' > "$SERVICE_FILE"
 cat > "$tmp/bin/systemctl" <<'MOCK'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$SYSTEMCTL_CALL_LOG"
-if [[ "$1" == daemon-reload && "${FAIL_SYSTEMCTL_DAEMON_RELOAD:-0}" == 1 ]]; then exit 1; fi
-if [[ "$1" == enable && "${FAIL_SYSTEMCTL_ENABLE:-0}" == 1 ]]; then exit 1; fi
-if [[ "$1" == restart && "${FAIL_SYSTEMCTL_RESTART:-0}" == 1 ]]; then exit 1; fi
-if [[ "$1" == is-active ]]; then exit 0; fi
+case "$1" in
+  daemon-reload)
+    [[ "${FAIL_SYSTEMCTL_DAEMON_RELOAD:-0}" != 1 ]] || exit 1
+    ;;
+  enable)
+    [[ "${FAIL_SYSTEMCTL_ENABLE:-0}" != 1 ]] || exit 1
+    touch "$SYSTEMCTL_ENABLED_MARKER"
+    ;;
+  disable)
+    rm -f "$SYSTEMCTL_ENABLED_MARKER"
+    ;;
+  restart)
+    if [[ "${FAIL_SYSTEMCTL_RESTART:-0}" == 1 ]]; then
+      rm -f "$SYSTEMCTL_ACTIVE_MARKER"
+      exit 1
+    fi
+    touch "$SYSTEMCTL_ACTIVE_MARKER"
+    ;;
+  stop)
+    rm -f "$SYSTEMCTL_ACTIVE_MARKER"
+    ;;
+  is-active)
+    [[ -f "$SYSTEMCTL_ACTIVE_MARKER" ]]
+    exit $?
+    ;;
+  is-enabled)
+    [[ -f "$SYSTEMCTL_ENABLED_MARKER" ]]
+    exit $?
+    ;;
+esac
 exit 0
 MOCK
 chmod +x "$tmp/bin/systemctl"
@@ -60,6 +96,9 @@ chmod +x "$tmp/bin/chmod"
 export SERVICE_FILE CONFIG_FILE
 export PATH="$tmp/bin:$PATH"
 export SYSTEMCTL_CALL_LOG="$tmp/systemctl.log"
+export SYSTEMCTL_ACTIVE_MARKER="$tmp/systemd-active"
+export SYSTEMCTL_ENABLED_MARKER="$tmp/systemd-enabled"
+touch "$SYSTEMCTL_ACTIVE_MARKER" "$SYSTEMCTL_ENABLED_MARKER"
 : > "$SYSTEMCTL_CALL_LOG"
 
 # Bypass only host-specific address discovery and the real Xray binary.
@@ -209,6 +248,7 @@ printf 'old-service\n' > "$SERVICE_FILE"
 
 # Inject enable failure; deployment must fail and restore both previous files.
 export FAIL_SYSTEMCTL_ENABLE=1
+touch "$SYSTEMCTL_ACTIVE_MARKER" "$SYSTEMCTL_ENABLED_MARKER"
 if write_config_and_restart; then
   echo 'FAIL: deployment unexpectedly succeeded when systemctl enable failed' >&2
   exit 1
@@ -223,6 +263,7 @@ echo 'PASS: mocked systemd enable failure restored prior config and service unit
 # Inject daemon-reload failure and confirm the candidate files are rolled back.
 unset FAIL_SYSTEMCTL_ENABLE
 export FAIL_SYSTEMCTL_DAEMON_RELOAD=1
+touch "$SYSTEMCTL_ACTIVE_MARKER" "$SYSTEMCTL_ENABLED_MARKER"
 printf 'old-config\n' > "$CONFIG_FILE"
 printf 'old-service\n' > "$SERVICE_FILE"
 if write_config_and_restart; then
@@ -236,6 +277,7 @@ echo 'PASS: mocked daemon-reload failure restored prior config and service unit'
 # Inject restart failure and confirm the old config and unit are restored.
 unset FAIL_SYSTEMCTL_DAEMON_RELOAD
 export FAIL_SYSTEMCTL_RESTART=1
+touch "$SYSTEMCTL_ACTIVE_MARKER" "$SYSTEMCTL_ENABLED_MARKER"
 printf 'old-config\n' > "$CONFIG_FILE"
 printf 'old-service\n' > "$SERVICE_FILE"
 if write_config_and_restart > "$tmp/rollback-failure.log" 2>&1; then
@@ -250,6 +292,7 @@ echo 'PASS: mocked restart failure restored prior files and reported incomplete 
 # systemd can report active while the application listener is unavailable.
 # The listener health failure must trigger rollback and preserve the previous deployment.
 unset FAIL_SYSTEMCTL_ENABLE FAIL_SYSTEMCTL_DAEMON_RELOAD FAIL_SYSTEMCTL_RESTART
+touch "$SYSTEMCTL_ACTIVE_MARKER" "$SYSTEMCTL_ENABLED_MARKER"
 export FAIL_XRAY_LISTENER=1
 printf 'old-config\n' > "$CONFIG_FILE"
 printf 'old-service\n' > "$SERVICE_FILE"
@@ -263,10 +306,10 @@ grep -Fq 'systemd active 但本地 TCP 监听不可用' "$tmp/listener-failure.l
 echo 'PASS: listener health failure triggered rollback and restored prior deployment'
 unset FAIL_XRAY_LISTENER
 
-# First-install failure must remove candidate files because no previous deployment exists.
+# First-install failure must stop and remove candidate files because no previous deployment exists.
 unset FAIL_SYSTEMCTL_RESTART
 export FAIL_SYSTEMCTL_ENABLE=1
-rm -f "$CONFIG_FILE" "$SERVICE_FILE"
+rm -f "$CONFIG_FILE" "$SERVICE_FILE" "$SYSTEMCTL_ACTIVE_MARKER" "$SYSTEMCTL_ENABLED_MARKER"
 : > "$SYSTEMCTL_CALL_LOG"
 if write_config_and_restart; then
   echo 'FAIL: first deployment unexpectedly succeeded when enable failed' >&2
@@ -275,7 +318,9 @@ fi
 [[ ! -e "$CONFIG_FILE" ]] || { echo 'FAIL: first-install rollback left candidate config behind' >&2; exit 1; }
 [[ ! -e "$SERVICE_FILE" ]] || { echo 'FAIL: first-install rollback left candidate service unit behind' >&2; exit 1; }
 grep -Fxq 'disable xrayH-ipv6.service' "$SYSTEMCTL_CALL_LOG" || { echo 'FAIL: first-install rollback did not disable candidate service' >&2; exit 1; }
-echo 'PASS: first-install failure removed candidate files and disabled candidate service'
+grep -Fxq 'stop xrayH-ipv6.service' "$SYSTEMCTL_CALL_LOG" || { echo 'FAIL: first-install rollback did not stop candidate process' >&2; exit 1; }
+[[ ! -e "$SYSTEMCTL_ACTIVE_MARKER" ]] || { echo 'FAIL: first-install rollback left candidate service active' >&2; exit 1; }
+echo 'PASS: first-install failure stopped candidate service, removed candidate files, and disabled it'
 
 grep -Fq 'backup="$CONFIG_FILE.bak.' "$script" && grep -Fq 'H%M%S).${BASHPID}"' "$script" || { echo 'FAIL: backup path must include a timestamp and PID suffix' >&2; exit 1; }
 echo 'PASS: config backup path includes a collision-resistant suffix'
