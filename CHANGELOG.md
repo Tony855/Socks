@@ -4,6 +4,7 @@
 - Stop candidate processes during rollback, restore prior active/enabled state, retain backups after incomplete recovery, and never restart an unverified candidate.
 - Require explicit acknowledgement before exposing plaintext public inbounds; document the need for host/cloud firewall source allowlists.
 - Expand real-core config and mocked systemd rollback regression coverage.
+- Document the VMess deprecation warning emitted by current Xray Core and the need to migrate new deployments to a modern encrypted transport.
 
 # Changelog
 
