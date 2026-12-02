@@ -10,6 +10,7 @@ CONFIG_FILE="$CONFIG_DIR/config.json"
 SERVICE_FILE="/etc/systemd/system/xrayH-ipv6-batch.service"
 LOG_DIR="/var/log/xrayH-ipv6-batch"
 STATE_FILE="$CONFIG_DIR/instances.tsv"
+CLIENT_CONFIG_DIR="$CONFIG_DIR/clients"
 XRAY_BIN="${XRAY_BIN:-}"
 PUBLIC_IPV4="${PUBLIC_IPV4:-}"
 LISTEN_IPV4="${LISTEN_IPV4:-}"
@@ -153,6 +154,21 @@ with open(path+".instances","w",encoding="utf-8") as f:
     for x in state: f.write(f'{x["index"]}\t{x["ipv6"]}\t{x["port"]}\n')
 PY
 }
+generate_client_configs(){
+ local output_dir="$1"
+ python3 - "$output_dir" "$PUBLIC_IPV4" "$PORT_BASE" "$PROTOCOL" "$USERNAME" "$PASSWORD" "${#VALIDATED[@]}" <<'PY'
+import json,os,sys
+out_dir,server,base,proto,user,password,count=sys.argv[1:]
+os.makedirs(out_dir,mode=0o700,exist_ok=True)
+for i in range(int(count)):
+    port=int(base)+i
+    cfg={"log":{"loglevel":"warning"},"inbounds":[{"listen":"127.0.0.1","port":1080,"protocol":"socks","settings":{"auth":"noauth","udp":True}}],"outbounds":[{"protocol":proto,"tag":"proxy-out","settings":{"servers":[{"address":server,"port":port,"users":[{"user":user,"pass":password}]}]}},{"protocol":"freedom","tag":"direct"}],"routing":{"rules":[{"type":"field","inboundTag":["0"],"outboundTag":"proxy-out"}]}}
+    path=os.path.join(out_dir,"client-%03d.json"%(i+1))
+    with open(path,"w",encoding="utf-8") as f: json.dump(cfg,f,ensure_ascii=False,indent=2)
+    os.chmod(path,0o600)
+PY
+}
+
 preflight_install(){
  need_root
  deps
@@ -180,6 +196,7 @@ discover_pool(){
 snapshot_deployment(){
  local backup_dir="$1"
  [[ -f "$CONFIG_DIR/config.json" ]] && cp -a "$CONFIG_DIR/config.json" "$backup_dir/config.json"
+ [[ -d "$CLIENT_CONFIG_DIR" ]] && cp -a "$CLIENT_CONFIG_DIR" "$backup_dir/clients"
  [[ -f "$STATE_FILE" ]] && cp -a "$STATE_FILE" "$backup_dir/instances.tsv"
  [[ -f "$SERVICE_FILE" ]] && cp -a "$SERVICE_FILE" "$backup_dir/service"
 }
@@ -187,6 +204,8 @@ restore_deployment(){
  local backup_dir="$1" had_unit="$2"
  systemctl stop xrayH-ipv6-batch.service >/dev/null 2>&1 || true
  if [[ -f "$backup_dir/config.json" ]]; then cp -a "$backup_dir/config.json" "$CONFIG_DIR/config.json"; else rm -f "$CONFIG_DIR/config.json"; fi
+ rm -rf "$CLIENT_CONFIG_DIR"
+ [[ -d "$backup_dir/clients" ]] && cp -a "$backup_dir/clients" "$CLIENT_CONFIG_DIR"
  if [[ -f "$backup_dir/instances.tsv" ]]; then cp -a "$backup_dir/instances.tsv" "$STATE_FILE"; else rm -f "$STATE_FILE"; fi
  if [[ -f "$backup_dir/service" ]]; then cp -a "$backup_dir/service" "$SERVICE_FILE"; else rm -f "$SERVICE_FILE"; fi
  systemctl daemon-reload || true
@@ -264,6 +283,7 @@ install_all(){
  trap 'rc=$?; if (( rc != 0 && SNAPSHOT_READY == 1 )); then restore_deployment "$backup_dir" "$had_unit"; fi; rm -rf "$stage_dir" "$backup_dir"; exit "$rc"' EXIT
  CONFIG_FILE="$stage_dir/config.json"
  generate_config
+ generate_client_configs "$stage_dir/clients"
  "$XRAY_BIN" run -test -config "$CONFIG_FILE" || die "Xray 配置校验失败；现有服务未变更"
  snapshot_deployment "$backup_dir"
  SNAPSHOT_READY=1
