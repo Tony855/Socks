@@ -39,7 +39,7 @@ for i,ip in enumerate(("2001:4860:4860::8888","2606:4700:4700::1111"),1):
     assert outbound["streamSettings"]["sockopt"]["domainStrategy"] == "ForceIPv6"
     assert rule["inboundTag"] == [inbound["tag"]]
     assert rule["outboundTag"] == outbound["tag"]
-assert rows == [["1","2001:4860:4860::8888","21080"],["2","2606:4700:4700::1111","21081"]]
+assert rows == [["1","2001:4860:4860::8888","21080","socks"],["2","2606:4700:4700::1111","21081","socks"]]
 PY
 
 echo "XrayH IPv6 batch generated config passed Xray core validation"
