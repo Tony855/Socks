@@ -4,7 +4,14 @@ xray_bin="${1:?XRAY_BIN required}"
 script="${2:?XrayH-ipv6.sh required}"
 tmp="$(mktemp -d)"
 pids=()
-cleanup() { for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done; wait 2>/dev/null || true; rm -rf "$tmp"; }
+test_ipv6="2606:4700:4700::1111"
+ipv6_added=0
+cleanup() {
+  for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+  wait 2>/dev/null || true
+  if (( ipv6_added )); then sudo ip -6 addr del "$test_ipv6/128" dev lo 2>/dev/null || true; fi
+  rm -rf "$tmp"
+}
 trap cleanup EXIT
 command -v jq >/dev/null
 command -v curl >/dev/null
@@ -29,19 +36,19 @@ s=S(("::1",int(sys.argv[1])),H)
 open(sys.argv[2],"w").write("ready")
 s.serve_forever()
 PY
-python3 "$tmp/target.py" "$echo_port" "$tmp/ready" >"$tmp/target.log" 2>&1 & pids+=("$!")
+python3 "$tmp/target.py" "$echo_port" "$test_ipv6" "$tmp/ready" >"$tmp/target.log" 2>&1 & pids+=("$!")
 for _ in $(seq 1 100); do [[ -s "$tmp/ready" ]] && break; sleep .05; done
 [[ -s "$tmp/ready" ]] || { cat "$tmp/target.log"; exit 1; }
 source "$script"
 valid_global_ipv4() { [[ "$1" == 127.0.0.1 ]]; }
-valid_global_ipv6() { [[ "$1" == ::1 ]]; }
+valid_global_ipv6() { [[ "$1" == "$test_ipv6" ]]; }
 valid_ipv4_bind() { [[ "$1" == 127.0.0.1 ]]; }
 INBOUND_PROTOCOL=vmess INBOUND_IPV4=127.0.0.1 INBOUND_LISTEN_IPV4=127.0.0.1
 INBOUND_PORT="$server_port" INBOUND_UUID="$uuid" INBOUND_USER="" INBOUND_PASS=""
-EGRESS_IPV6=::1 EGRESS_STRATEGY=ForceIPv6 IPV4_MODE=local
-# VMess inbound has an intentional default firewall blocking private IPs.
-# CI targets ::1, so allow only that exact loopback destination in this fixture.
-generate_config | jq '.log={loglevel:"debug"} | .outbounds[0].firewall=[{action:"allow"}]' > "$tmp/server.json"
+EGRESS_IPV6="$test_ipv6" EGRESS_STRATEGY=ForceIPv6 IPV4_MODE=local
+# Bind a globally routable IPv6 address to loopback so Xray's VMess
+# anti-SSRF default firewall remains enabled and does not block the test target.
+generate_config | jq '.log={loglevel:"debug"}' > "$tmp/server.json"
 "$xray_bin" run -test -config "$tmp/server.json"
 "$xray_bin" run -config "$tmp/server.json" >"$tmp/server.log" 2>&1 & pids+=("$!")
 python3 - "$server_port" <<'PY'
@@ -67,7 +74,7 @@ for _ in range(100):
  except OSError:time.sleep(.05)
 else:sys.exit("VMess client SOCKS listener failed")
 PY
-got="$(curl -fsS --max-time 12 --proxy "socks5h://127.0.0.1:$client_port" "http://[::1]:$echo_port/")" || {
+got="$(curl -fsS --max-time 12 --proxy "socks5h://127.0.0.1:$client_port" "http://[$test_ipv6]:$echo_port/")" || {
  cat "$tmp/server.log" "$tmp/client.log" >&2; exit 1; }
 [[ "$got" == vmess-e2e-ipv6-ok ]] || { echo "Unexpected response: $got" >&2; exit 1; }
-echo "PASS: real Xray VMess client -> IPv4 server ingress -> IPv6-only target (::1)"
+echo "PASS: real Xray VMess client -> IPv4 server ingress -> IPv6-only target ($test_ipv6)"
