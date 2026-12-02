@@ -635,7 +635,8 @@ interactive_menu(){
           "$IPV6_PROBE_JOBS" "$IPV6_PROBE_CONNECT_TIMEOUT" "$IPV6_PROBE_TIMEOUT" \
           "$IPV6_PROBE_TOTAL_TIMEOUT" "$MAX_INSTANCES" "$PORT_BASE" "$PROTOCOLS"
         ;;
-      8) settings_menu ;;\n      9) usage ;;
+      8) settings_menu ;;
+      9) usage ;;
       0) return 0 ;;
       *) log "无效选项，请重新选择" ;;
     esac
