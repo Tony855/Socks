@@ -23,6 +23,8 @@ jobs:
           bash -n XrayL.sh
           bash -n XrayH-ipv6.sh
           bash -n scripts/XrayH-ipv6-batch.sh
+          bash -n scripts/xrayh-production-acceptance.sh
+          bash scripts/xrayh-production-acceptance.sh --help
       - name: Check version consistency
         shell: bash
         run: |
