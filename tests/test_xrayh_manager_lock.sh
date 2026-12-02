@@ -6,8 +6,9 @@ trap 'rm -rf "$tmp"' EXIT
 XRAYH_BATCH_LIBRARY_ONLY=1 source "$script"
 CONFIG_DIR="$tmp/etc/xrayH-ipv6-batch"
 MANAGER_SETTINGS_FILE="$CONFIG_DIR/manager.env"
-mkdir -p "$CONFIG_DIR"
+with_manager_lock lock_probe
 chmod 0750 "$CONFIG_DIR"
+chown root:nogroup "$CONFIG_DIR"
 
 lock_probe() { :; }
 with_manager_lock lock_probe
@@ -42,6 +43,7 @@ IPV6_PROBE_TIMEOUT=5
 IPV6_PROBE_TOTAL_TIMEOUT=20
 save_manager_settings
 [[ "$(stat -c '%a' "$CONFIG_DIR")" == 750 ]]
+[[ "$(stat -c '%U:%G' "$CONFIG_DIR")" == "root:nogroup" ]]
 [[ "$(stat -c '%a' "$MANAGER_SETTINGS_FILE")" == 600 ]]
 [[ "$(stat -c '%a' "$CONFIG_DIR/.manager.lock")" == 600 ]]
 
