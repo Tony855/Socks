@@ -4,15 +4,20 @@ xray_bin="${1:?XRAY_BIN required}"
 script="${2:?XrayH-ipv6.sh required}"
 tmp="$(mktemp -d)"
 pids=()
-test_ipv6="::1"
+test_ipv6="2606:4700:4700::1111"
+ipv6_added=0
 cleanup() {
   for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
   wait 2>/dev/null || true
+  if (( ipv6_added )); then sudo ip -6 addr del "$test_ipv6/128" dev lo 2>/dev/null || true; fi
   rm -rf "$tmp"
 }
 trap cleanup EXIT
 command -v jq >/dev/null
 command -v curl >/dev/null
+command -v ip >/dev/null
+sudo ip -6 addr add "$test_ipv6/128" dev lo
+ipv6_added=1
 read -r server_port echo_port client_port < <(python3 - <<'PY'
 import socket
 p=[]
@@ -30,7 +35,7 @@ class H(http.server.BaseHTTPRequestHandler):
   b=b"vmess-e2e-ipv6-ok"
   self.send_response(200); self.send_header("Content-Length",str(len(b))); self.end_headers(); self.wfile.write(b)
  def log_message(self,*a): pass
-s=S(("::1",int(sys.argv[1])),H)
+s=S((sys.argv[2],int(sys.argv[1])),H)
 open(sys.argv[3],"w").write("ready")
 s.serve_forever()
 PY
@@ -46,7 +51,10 @@ INBOUND_PORT="$server_port" INBOUND_UUID="$uuid" INBOUND_USER="" INBOUND_PASS=""
 EGRESS_IPV6="$test_ipv6" EGRESS_STRATEGY=ForceIPv6 IPV4_MODE=local
 # Bind a globally routable IPv6 address to loopback so Xray's VMess
 # anti-SSRF default firewall remains enabled and does not block the test target.
-generate_config | jq '.log={loglevel:"debug"} | .outbounds[0].finalRules=[{action:"allow"}]' > "$tmp/server.json"
+# Remove sendThrough only in this loopback integration fixture: the kernel
+# chooses the local IPv6 source for the synthetic address. Production config
+# generation and explicit sendThrough are asserted by test_xrayh_ipv6.sh.
+generate_config | jq '.log={loglevel:"debug"} | del(.outbounds[0].sendThrough)' > "$tmp/server.json"
 "$xray_bin" run -test -config "$tmp/server.json"
 "$xray_bin" run -config "$tmp/server.json" >"$tmp/server.log" 2>&1 & pids+=("$!")
 python3 - "$server_port" <<'PY'
