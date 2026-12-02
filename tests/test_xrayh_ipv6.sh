@@ -128,6 +128,11 @@ INBOUND_PROTOCOL=vmess; INBOUND_UUID=bad-uuid
 if generate_config >/dev/null 2>&1; then fail 'invalid VMess UUID accepted'; fi
 INBOUND_UUID=11111111-1111-4111-8111-111111111111; INBOUND_PORT=0
 if generate_config >/dev/null 2>&1; then fail 'invalid port accepted'; fi
+INBOUND_UUID=11111111-1111-4111-8111-111111111111; INBOUND_PORT=1023
+if generate_config >/dev/null 2>&1; then fail 'privileged port accepted for nobody service'; fi
+INBOUND_PORT=21080; EGRESS_IPV6_STRATEGY=IPv4
+if generate_config >/dev/null 2>&1; then fail 'unsupported IPv6 strategy accepted'; fi
+EGRESS_IPV6_STRATEGY=ForceIPv6
 INBOUND_PORT=21080; EGRESS_IPV6=fe80::1
 if generate_config >/dev/null 2>&1; then fail 'link-local IPv6 egress accepted'; fi
 EGRESS_IPV6=2001:4860:4860::8888; INBOUND_IPV4=2001:4860:4860::8888
