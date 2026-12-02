@@ -214,9 +214,9 @@ generate_config() {
 write_config_and_restart() {
  [[ "$EUID" -eq 0 ]] || { die "请使用 root 运行"; return 1; }
  [[ "${INBOUND_SECURITY_ACK:-0}" == 1 ]] || { die "公网入站未启用 TLS；请先配置主机/云防火墙来源 IP 白名单，并设置 INBOUND_SECURITY_ACK=1 确认风险"; return 1; }
- command -v jq >/dev/null 2>&1 || { die "缺少 jq"; return 1; }
- command -v ip >/dev/null 2>&1 || { die "缺少 iproute2"; return 1; }
+ preflight_dependencies || return 1
  resolve_xray_bin || return 1
+ validate_xray_path || return 1
  IPV4_MODE="${IPV4_MODE:-local}"
  INBOUND_LISTEN_IPV4="${INBOUND_LISTEN_IPV4:-$INBOUND_IPV4}"
  valid_global_ipv4 "$INBOUND_IPV4" || { die "公网 IPv4 入站地址无效"; return 1; }
@@ -232,7 +232,7 @@ write_config_and_restart() {
  esac
  is_local_ipv6 "$EGRESS_IPV6" || { die "IPv6 出站地址必须是已配置在本机网卡上的公网 IPv6"; return 1; }
  local group temp backup="" service_temp="" service_backup="" had_service=0
- group="$(id -gn nobody 2>/dev/null || id -gn)"
+ group="$(id -gn nobody)"
  install -d -o root -g "$group" -m 0750 "$CONFIG_DIR"
  install -d -o nobody -g "$group" -m 0750 "$LOG_DIR"
  touch "$LOG_DIR/access.log" "$LOG_DIR/error.log"
