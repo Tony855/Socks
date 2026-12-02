@@ -545,7 +545,7 @@ show_client_files(){
 save_manager_settings(){
  install -d -o root -g root -m 0700 "$CONFIG_DIR"
  local tmp
- tmp="$(mktemp "$CONFIG_DIR/.manager.env.XXXXXX")"
+ tmp="$(mktemp "$CONFIG_DIR/.manager.env.XXXXXX")" || return 1
  {
    printf 'PORT_BASE=%s\n' "$PORT_BASE"
    printf 'PROTOCOLS=%s\n' "$PROTOCOLS"
@@ -555,8 +555,8 @@ save_manager_settings(){
    printf 'IPV6_PROBE_TIMEOUT=%s\n' "$IPV6_PROBE_TIMEOUT"
    printf 'IPV6_PROBE_TOTAL_TIMEOUT=%s\n' "$IPV6_PROBE_TOTAL_TIMEOUT"
  } > "$tmp"
- chmod 0600 "$tmp"
- mv -f "$tmp" "$MANAGER_SETTINGS_FILE"
+ chmod 0600 "$tmp" || { rm -f "$tmp"; return 1; }
+ mv -f "$tmp" "$MANAGER_SETTINGS_FILE" || { rm -f "$tmp"; return 1; }
 }
 settings_menu(){
  need_root
@@ -586,7 +586,13 @@ settings_menu(){
    log "参数无效，已恢复原值；设置未保存"
    return 1
  fi
- save_manager_settings || { log "设置保存失败"; return 1; }
+ save_manager_settings || {
+   PORT_BASE="$old_port"; PROTOCOLS="$old_protocols"; MAX_INSTANCES="$old_max"
+   IPV6_PROBE_JOBS="$old_jobs"; IPV6_PROBE_CONNECT_TIMEOUT="$old_connect"
+   IPV6_PROBE_TIMEOUT="$old_timeout"; IPV6_PROBE_TOTAL_TIMEOUT="$old_total"
+   log "设置保存失败，已恢复原值"
+   return 1
+ }
  log "参数已保存；下次安装/初始化时生效"
 }
 show_logs(){
