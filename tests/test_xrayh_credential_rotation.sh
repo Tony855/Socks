@@ -20,7 +20,7 @@ FAIL_RESTART_ONCE="$tmp/restart-fail-once"
 export FAIL_RESTART_ONCE
 XRAYH_BATCH_LIBRARY_ONLY=1 source "$script"
 CONFIG_DIR="$tmp/etc"; CONFIG_FILE="$CONFIG_DIR/config.json"; CLIENT_CONFIG_DIR="$CONFIG_DIR/clients"
-STATE_FILE="$CONFIG_DIR/instances.tsv"; SERVICE_FILE="$tmp/systemd/xrayH-ipv6-batch.service"
+STATE_FILE="$CONFIG_DIR/instances.tsv"; DISABLED_FILE="$CONFIG_DIR/disabled.tsv"; SERVICE_FILE="$tmp/systemd/xrayH-ipv6-batch.service"
 LOG_DIR="$tmp/log"; XRAY_BIN="$tmp/mockbin/xray"
 mkdir -p "$LOG_DIR"
 printf '[Unit]\nDescription=old\n' > "$SERVICE_FILE"
