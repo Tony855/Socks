@@ -19,6 +19,12 @@ VALIDATED=("2001:4860:4860::8888" "2606:4700:4700::1111")
 validate_protocols
 generate_config
 generate_client_configs "$tmp/clients"
+if [[ -n "${XRAY_BIN:-}" && -x "$XRAY_BIN" ]]; then
+  "$XRAY_BIN" run -test -config "$CONFIG_FILE"
+  for client_config in "$tmp"/clients/*.json; do
+    "$XRAY_BIN" run -test -config "$client_config"
+  done
+fi
 python3 - "$CONFIG_FILE" "$CONFIG_FILE.instances" "$tmp/clients" <<'PY'
 import json,os,sys
 server_path,state_path,clients_dir=sys.argv[1:]
