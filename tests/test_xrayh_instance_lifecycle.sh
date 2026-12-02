@@ -9,10 +9,16 @@ cat > "$tmp/mockbin/systemctl" <<'SH'
 if [[ "$1" == restart && ! -e "$FAIL_RESTART_ONCE" ]]; then : > "$FAIL_RESTART_ONCE"; exit 1; fi
 exit 0
 SH
+XRAY_REAL_BIN="${XRAY_BIN:-}"
+export XRAY_REAL_BIN
 cat > "$tmp/mockbin/xray" <<'SH'
 #!/usr/bin/env bash
-[[ "$1" == run && "$2" == -test ]]
-[[ ! -e "$XRAY_FAIL_MARKER" ]]
+[[ "$1" == run && "$2" == -test ]] || exit 2
+[[ ! -e "$XRAY_FAIL_MARKER" ]] || exit 1
+if [[ -n "$XRAY_REAL_BIN" ]]; then
+  exec "$XRAY_REAL_BIN" "$@"
+fi
+exit 0
 SH
 chmod 0755 "$tmp/mockbin/"*
 PATH="$tmp/mockbin:$PATH"; export PATH
