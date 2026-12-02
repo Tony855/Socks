@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+xray_bin="${1:?XRAY_BIN required}"
+script="${2:?XrayH-ipv6.sh required}"
+tmp="$(mktemp -d)"
+pids=()
+cleanup() { for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done; wait 2>/dev/null || true; rm -rf "$tmp"; }
+trap cleanup EXIT
+command -v jq >/dev/null
+command -v curl >/dev/null
+read -r server_port echo_port client_port < <(python3 - <<'PY'
+import socket
+p=[]
+for _ in range(3):
+ s=socket.socket(); s.bind(("127.0.0.1",0)); p.append(s.getsockname()[1]); s.close()
+print(*p)
+PY
+)
+uuid=11111111-1111-4111-8111-111111111111
+cat > "$tmp/target.py" <<'PY'
+import http.server,socket,sys
+class S(http.server.ThreadingHTTPServer): address_family=socket.AF_INET6
+class H(http.server.BaseHTTPRequestHandler):
+ def do_GET(self):
+  b=b"vmess-e2e-ipv6-ok"
+  self.send_response(200); self.send_header("Content-Length",str(len(b))); self.end_headers(); self.wfile.write(b)
+ def log_message(self,*a): pass
+s=S(("::1",int(sys.argv[1])),H)
+open(sys.argv[2],"w").write("ready")
+s.serve_forever()
+PY
+python3 "$tmp/target.py" "$echo_port" "$tmp/ready" >"$tmp/target.log" 2>&1 & pids+=("$!")
+for _ in $(seq 1 100); do [[ -s "$tmp/ready" ]] && break; sleep .05; done
+[[ -s "$tmp/ready" ]] || { cat "$tmp/target.log"; exit 1; }
+source "$script"
+valid_global_ipv4() { [[ "$1" == 127.0.0.1 ]]; }
+valid_global_ipv6() { [[ "$1" == ::1 ]]; }
+valid_ipv4_bind() { [[ "$1" == 127.0.0.1 ]]; }
+INBOUND_PROTOCOL=vmess INBOUND_IPV4=127.0.0.1 INBOUND_LISTEN_IPV4=127.0.0.1
+INBOUND_PORT="$server_port" INBOUND_UUID="$uuid" INBOUND_USER="" INBOUND_PASS=""
+EGRESS_IPV6=::1 EGRESS_STRATEGY=ForceIPv6 IPV4_MODE=local
+generate_config | jq --arg a "$tmp/access" --arg e "$tmp/error" '.log.access=$a|.log.error=$e' > "$tmp/server.json"
+"$xray_bin" run -test -config "$tmp/server.json"
+"$xray_bin" run -config "$tmp/server.json" >"$tmp/server.log" 2>&1 & pids+=("$!")
+python3 - "$server_port" <<'PY'
+import socket,sys,time
+for _ in range(100):
+ try:
+  s=socket.create_connection(("127.0.0.1",int(sys.argv[1])),.2);s.close();break
+ except OSError:time.sleep(.05)
+else:sys.exit("VMess server listener failed")
+PY
+jq -n --arg id "$uuid" --argjson sp "$server_port" --argjson cp "$client_port" '{
+ log:{loglevel:"warning"},
+ inbounds:[{listen:"127.0.0.1",port:$cp,protocol:"socks",settings:{auth:"noauth",udp:false}}],
+ outbounds:[{protocol:"vmess",settings:{vnext:[{address:"127.0.0.1",port:$sp,users:[{id:$id,alterId:0,security:"auto"}]}]},streamSettings:{network:"tcp"}}]
+}' > "$tmp/client.json"
+"$xray_bin" run -test -config "$tmp/client.json"
+"$xray_bin" run -config "$tmp/client.json" >"$tmp/client.log" 2>&1 & pids+=("$!")
+python3 - "$client_port" <<'PY'
+import socket,sys,time
+for _ in range(100):
+ try:
+  s=socket.create_connection(("127.0.0.1",int(sys.argv[1])),.2);s.close();break
+ except OSError:time.sleep(.05)
+else:sys.exit("VMess client SOCKS listener failed")
+PY
+got="$(curl -fsS --max-time 12 --proxy "socks5h://127.0.0.1:$client_port" "http://[::1]:$echo_port/")" || {
+ cat "$tmp/server.log" "$tmp/client.log" >&2; exit 1; }
+[[ "$got" == vmess-e2e-ipv6-ok ]] || { echo "Unexpected response: $got" >&2; exit 1; }
+echo "PASS: real Xray VMess client -> IPv4 server ingress -> IPv6-only target (::1)"
