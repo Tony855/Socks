@@ -48,7 +48,7 @@ if grep -Fq "unbound variable" "$tmp/output"; then
   echo "EXIT trap referenced an out-of-scope local variable" >&2
   exit 1
 fi
-[[ -s "$tmp/restore.args" ]]
+if [[ ! -s "$tmp/restore.args" ]]; then cat "$tmp/output" >&2; echo "Rollback handler was not invoked" >&2; exit 1; fi
 grep -Fq "$tmp/etc/.backup." "$tmp/restore.args"
 if find "$tmp/etc" -mindepth 1 -maxdepth 1 -type d \( -name '.stage.*' -o -name '.backup.*' \) | grep -q .; then
   echo "Staging or backup directory was not cleaned up" >&2
