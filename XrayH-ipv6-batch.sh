@@ -251,11 +251,12 @@ install_all(){
  local stage_dir backup_dir oldunit="$SERVICE_FILE" had_unit=0
  stage_dir="$(mktemp -d "$CONFIG_DIR/.stage.XXXXXX")"
  backup_dir="$(mktemp -d "$CONFIG_DIR/.backup.XXXXXX")"
- trap 'rc=$?; if (( rc != 0 )); then restore_deployment "$backup_dir" "$had_unit"; fi; rm -rf "$stage_dir" "$backup_dir"; exit "$rc"' EXIT
+ trap 'rc=$?; if (( rc != 0 && SNAPSHOT_READY == 1 )); then restore_deployment "$backup_dir" "$had_unit"; fi; rm -rf "$stage_dir" "$backup_dir"; exit "$rc"' EXIT
  CONFIG_FILE="$stage_dir/config.json"
  generate_config
  "$XRAY_BIN" run -test -config "$CONFIG_FILE" || die "Xray 配置校验失败；现有服务未变更"
  snapshot_deployment "$backup_dir"
+ SNAPSHOT_READY=1
  [[ -f "$oldunit" ]] && had_unit=1
  systemctl is-enabled --quiet xrayH-ipv6-batch.service && OLD_ENABLED=1 || true
  systemctl is-active --quiet xrayH-ipv6-batch.service && OLD_ACTIVE=1 || true
