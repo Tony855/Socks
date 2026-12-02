@@ -140,13 +140,13 @@ scan(){
  discover_ipv6
  log "网卡发现公网 IPv6：${#CANDIDATES[@]} 个"
  validate_egress_pool
- printf '\n%-5s %-40s %-8s %s\n' "序号" "IPv6 出口" "端口" "客户端入口"
+ printf '\n%-5s %-40s %-8s %-8s %s\n' "序号" "IPv6 出口" "协议" "端口" "客户端入口"
  local i=0 addr port
  for addr in "${VALIDATED[@]}"; do
     local proto_index=0 proto
     for proto in "${VALID_PROTOCOLS[@]}"; do
       port=$((10#$PORT_BASE+i* ${#VALID_PROTOCOLS[@]} + proto_index))
-      printf '%-5s %-40s %-8s %-8s %s:%s\\n' "$((i+1))" "$addr" "$proto" "$port" "$PUBLIC_IPV4" "$port"
+      printf '%-5s %-40s %-8s %-8s %s:%s\n' "$((i+1))" "$addr" "$proto" "$port" "$PUBLIC_IPV4" "$port"
       ((proto_index+=1))
     done
     ((i+=1))
@@ -181,7 +181,7 @@ config={"log":{"loglevel":"warning","access":f"{log_dir}/access.log",
         "inbounds":inbounds,"outbounds":outbounds,"routing":{"rules":rules}}
 with open(path,"w",encoding="utf-8") as f: json.dump(config,f,ensure_ascii=False,indent=2)
 with open(path+".instances","w",encoding="utf-8") as f:
-    for x in state: f.write(f'{x["index"]}\\t{x["ipv6"]}\\t{x["port"]}\\t{x["protocol"]}\\n')
+    for x in state: f.write(f'{x["index"]}\t{x["ipv6"]}\t{x["port"]}\t{x["protocol"]}\n')
 PY
 }
 generate_client_configs(){
@@ -316,13 +316,13 @@ UNIT
 }
 show_plan(){
   local i=0 addr port proto proto_index
-  printf '公网 IPv4：%s\\n协议：%s\\n实例数量：%s\\n客户端配置目录：%s\\n整合客户端配置：%s/client-all.json\\n' "$PUBLIC_IPV4" "$(IFS=,; printf '%s' "${VALID_PROTOCOLS[*]}")" "$((${#VALIDATED[@]} * ${#VALID_PROTOCOLS[@]}))" "$CLIENT_CONFIG_DIR" "$CLIENT_CONFIG_DIR"
-  printf '%-5s %-40s %-8s %-8s %s\\n' "序号" "IPv6 出口" "协议" "端口" "客户端入口"
+  printf '公网 IPv4：%s\n协议：%s\n实例数量：%s\n客户端配置目录：%s\n整合客户端配置：%s/client-all.json\n' "$PUBLIC_IPV4" "$(IFS=,; printf '%s' "${VALID_PROTOCOLS[*]}")" "$((${#VALIDATED[@]} * ${#VALID_PROTOCOLS[@]}))" "$CLIENT_CONFIG_DIR" "$CLIENT_CONFIG_DIR"
+  printf '%-5s %-40s %-8s %-8s %s\n' "序号" "IPv6 出口" "协议" "端口" "客户端入口"
   for addr in "${VALIDATED[@]}"; do
     proto_index=0
     for proto in "${VALID_PROTOCOLS[@]}"; do
       port=$((10#$PORT_BASE+i* ${#VALID_PROTOCOLS[@]} + proto_index))
-      printf '%-5s %-40s %-8s %-8s %s:%s\\n' "$((i* ${#VALID_PROTOCOLS[@]}+proto_index+1))" "$addr" "$proto" "$port" "$PUBLIC_IPV4" "$port"
+      printf '%-5s %-40s %-8s %-8s %s:%s\n' "$((i* ${#VALID_PROTOCOLS[@]}+proto_index+1))" "$addr" "$proto" "$port" "$PUBLIC_IPV4" "$port"
       ((proto_index+=1))
     done
     ((i+=1))
@@ -362,9 +362,9 @@ install_all(){
  CONFIG_FILE="$CONFIG_DIR/config.json"
  local i=0 addr port
  printf '\n部署完成：\n'
- printf '公网 IPv4 入口：%s\n协议：%s\n账号：%s\n密码：%s\n客户端配置目录：%s\n' "$PUBLIC_IPV4" "$PROTOCOL" "$USERNAME" "$PASSWORD" "$CLIENT_CONFIG_DIR"
- printf '%-5s %-40s %-8s %s\n' "序号" "IPv6 出口" "端口" "代理入口"
- while IFS=$'\t' read -r i addr port; do printf '%-5s %-40s %-8s %s:%s  客户端配置：%s/client-%03d.json\n' "$i" "$addr" "$port" "$PUBLIC_IPV4" "$port" "$CLIENT_CONFIG_DIR" "$i"; done < "$STATE_FILE"
+ printf '公网 IPv4 入口：%s\n协议：%s\nSOCKS/HTTP 账号：%s\nSOCKS/HTTP 密码：%s\nVMess UUID：%s\n客户端配置目录：%s\n整合客户端配置：%s/client-all.json\n' "$PUBLIC_IPV4" "$(IFS=,; printf '%s' "${VALID_PROTOCOLS[*]}")" "$USERNAME" "$PASSWORD" "$UUID" "$CLIENT_CONFIG_DIR" "$CLIENT_CONFIG_DIR"
+ printf '%-5s %-40s %-8s %-8s %s\n' "序号" "IPv6 出口" "协议" "端口" "代理入口"
+ while IFS=
  log "部署及服务健康检查通过；已启用开机启动"
 }
 status(){
@@ -378,7 +378,27 @@ if [[ "${XRAYH_BATCH_LIBRARY_ONLY:-0}" != 1 ]]; then
 case "${1:---install}" in
  --help|-h) usage ;;
  --version|-v) echo "$VERSION" ;;
---scan) need_root; deps; validate_protocols; [[ -n "$PUBLIC_IPV4" ]]
+--scan) need_root; deps; validate_protocols; [[ -n "$PUBLIC_IPV4" ]] || PUBLIC_IPV4="$(discover_public_ipv4 || true)"; is_global4 "$PUBLIC_IPV4" || die "无法自动确定公网 IPv4，请设置 PUBLIC_IPV4"; valid_port "$PORT_BASE" || die "PORT_BASE 无效"; scan ;;
+ --install) install_all ;;
+ --status) status ;;
+ *) usage; die "未知参数：$1" ;;
+esac
+fi
+\t' read -r i addr port proto; do printf '%-5s %-40s %-8s %-8s %s:%s  客户端配置：%s/client-%03d.json\n' "$i" "$addr" "$proto" "$port" "$PUBLIC_IPV4" "$port" "$CLIENT_CONFIG_DIR" "$i"; done < "$STATE_FILE"
+ log "部署及服务健康检查通过；已启用开机启动"
+}
+status(){
+ if [[ -f "$STATE_FILE" ]]; then
+   printf 'IPv4 入口配置及 IPv6 分配：\n'
+   while IFS=$'\t' read -r i addr port; do printf '%s  %s  port=%s\n' "$i" "$addr" "$port"; done < "$STATE_FILE"
+ else log "尚无部署状态文件"; fi
+ systemctl --no-pager --full status xrayH-ipv6-batch.service 2>&1 | sed -n '1,18p' || true
+}
+if [[ "${XRAYH_BATCH_LIBRARY_ONLY:-0}" != 1 ]]; then
+case "${1:---install}" in
+ --help|-h) usage ;;
+ --version|-v) echo "$VERSION" ;;
+--scan) need_root; deps; validate_protocols; [[ -n "$PUBLIC_IPV4" ]] || PUBLIC_IPV4="$(discover_public_ipv4 || true)"; is_global4 "$PUBLIC_IPV4" || die "无法自动确定公网 IPv4，请设置 PUBLIC_IPV4"; valid_port "$PORT_BASE" || die "PORT_BASE 无效"; scan ;;
  --install) install_all ;;
  --status) status ;;
  *) usage; die "未知参数：$1" ;;
