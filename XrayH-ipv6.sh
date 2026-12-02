@@ -210,7 +210,7 @@ generate_config() {
         elif $proto=="http" then {accounts:[{user:$user,pass:$pass}]}
         else {clients:[{id:$uuid,alterId:0}]} end)}
       + (if $proto=="vmess" then {streamSettings:{network:"tcp"}} else {} end)],
-    outbounds:[{protocol:"freedom",tag:"direct-ipv6",sendThrough:$ipv6,settings:{targetStrategy:$strategy}}],
+    outbounds:[{protocol:"freedom",tag:"direct-ipv6",sendThrough:$ipv6,streamSettings:{sockopt:{domainStrategy:$strategy}}}],
     routing:{rules:[{type:"field",inboundTag:["ipv4-in"],outboundTag:"direct-ipv6"}]}}'
 }
 
