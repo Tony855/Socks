@@ -93,9 +93,30 @@ XrayH IPv6 Batch 2.6.0
 EOF
 }
 need_root(){ [[ $EUID -eq 0 ]] || die "请使用 root 运行"; }
+
+# Execute a mutating manager action under a non-blocking process-wide lock.
+# This wrapper explicitly unlocks/closes the descriptor after the action returns,
+# including non-zero returns, so later menu actions in the same shell can proceed.
+with_manager_lock(){
+  local lock_file="$CONFIG_DIR/.manager.lock" lock_fd rc
+  command -v flock >/dev/null 2>&1 || { log "缺少 flock（util-linux），拒绝执行并发配置变更"; return 1; }
+  if [[ ! -d "$CONFIG_DIR" ]]; then install -d -o root -g nogroup -m 0750 -- "$CONFIG_DIR" || { log "无法创建配置目录"; return 1; }; fi
+  [[ ! -L "$CONFIG_DIR" && ! -L "$lock_file" ]] || { log "配置目录或管理锁是符号链接，拒绝操作"; return 1; }
+  exec {lock_fd}> "$lock_file" || { log "无法打开管理锁文件"; return 1; }
+  chmod 0600 "$lock_file" || { exec {lock_fd}>&-; log "无法保护管理锁文件权限"; return 1; }
+  if ! flock -n "$lock_fd"; then
+    exec {lock_fd}>&-
+    log "另一个 XrayH 配置变更操作正在执行，请稍后重试"
+    return 1
+  fi
+  if "$@"; then rc=0; else rc=$?; fi
+  flock -u "$lock_fd" || true
+  exec {lock_fd}>&-
+  return "$rc"
+}
 deps(){
  local x
- for x in ip python3 curl systemctl install mktemp awk sed grep cut chmod chown cp mv; do
+ for x in ip python3 curl systemctl install mktemp awk sed grep cut chmod chown cp mv flock; do
    command -v "$x" >/dev/null 2>&1 || die "缺少依赖：$x"
  done
 }
@@ -151,7 +172,7 @@ resolve_xray(){
 }
 ensure_system_dependencies(){
  local missing=0 x
- for x in ip python3 curl systemctl install mktemp awk sed grep cut chmod chown cp mv \
+ for x in ip python3 curl systemctl install mktemp awk sed grep cut chmod chown cp mv flock \
           unzip sha256sum find sort head; do
    command -v "$x" >/dev/null 2>&1 || missing=1
  done
@@ -163,7 +184,7 @@ ensure_system_dependencies(){
  DEBIAN_FRONTEND=noninteractive apt-get install -y \
    iproute2 python3 curl unzip ca-certificates coreutils gawk sed grep findutils util-linux systemd \
    || die "系统依赖安装失败"
- for x in ip python3 curl systemctl install mktemp awk sed grep cut chmod chown cp mv \
+ for x in ip python3 curl systemctl install mktemp awk sed grep cut chmod chown cp mv flock \
           unzip sha256sum find sort head; do
    command -v "$x" >/dev/null 2>&1 || die "依赖安装后仍缺少命令：$x"
  done
@@ -531,7 +552,7 @@ show_plan(){
   done
 }
 
-install_all(){
+install_all_locked(){
  need_root
  ensure_system_dependencies
  preflight_install
@@ -579,7 +600,9 @@ install_all(){
  log "部署及服务健康检查通过；已启用开机启动"
 }
 
-rotate_credentials(){
+install_all(){ with_manager_lock install_all_locked "$@"; }
+
+rotate_credentials_locked(){
   need_root
   local selection="${1:-all}"
   [[ -s "$CONFIG_FILE" && -s "$STATE_FILE" && -d "$CLIENT_CONFIG_DIR" ]] || { log "未找到完整部署配置；请先完成安装"; return 1; }
@@ -722,6 +745,8 @@ PY
   log "选中实例的服务端、独立客户端和 client-all.json 已同步更新"
 }
 
+rotate_credentials(){ with_manager_lock rotate_credentials_locked "$@"; }
+
 credentials_menu(){
   need_root
   while true; do
@@ -756,7 +781,7 @@ credentials_menu(){
 
 
 
-instance_lifecycle(){
+instance_lifecycle_locked(){
   need_root
   local action="$1" instance="$2" stage backup had_unit=0 file
   [[ "$action" == enable || "$action" == disable || "$action" == delete ]] || { log "实例操作无效"; return 1; }
@@ -885,6 +910,8 @@ PY
     delete) log "实例 $instance 已删除；服务端路由、实例清单和整合客户端配置已同步更新" ;;
   esac
 }
+instance_lifecycle(){ with_manager_lock instance_lifecycle_locked "$@"; }
+
 instance_lifecycle_menu(){
   need_root
   while true; do
@@ -952,7 +979,7 @@ service_menu(){
   done
 }
 
-regenerate_client_configs(){
+regenerate_client_configs_locked(){
   need_root
   [[ -s "$CONFIG_FILE" && -s "$STATE_FILE" && -d "$CLIENT_CONFIG_DIR" ]] || { log "当前没有完整客户端配置，无法重新生成"; return 1; }
   resolve_xray
@@ -1029,7 +1056,9 @@ PY
   rm -rf "$backup"
   log "客户端配置已重新生成并通过 Xray 校验；服务端运行配置未修改"
 }
-export_client_config(){
+regenerate_client_configs(){ with_manager_lock regenerate_client_configs_locked "$@"; }
+
+export_client_config_locked(){
   need_root
   [[ -d "$CLIENT_CONFIG_DIR" ]] || { log "客户端配置目录不存在"; return 1; }
   local choice source destination answer
@@ -1052,6 +1081,8 @@ export_client_config(){
   install -m 0600 -- "$source" "$destination" || { log "导出失败"; return 1; }
   log "配置已导出：$destination（权限 0600，包含认证信息，请妥善保管）"
 }
+export_client_config(){ with_manager_lock export_client_config_locked "$@"; }
+
 client_config_menu(){
   need_root
   while true; do
@@ -1083,8 +1114,10 @@ show_client_files(){
     -printf '%f\t%k KB\t权限 %m\n' | sort
   printf '\n目录：%s\n' "$CLIENT_CONFIG_DIR"
 }
-save_manager_settings(){
- install -d -o root -g root -m 0700 "$CONFIG_DIR"
+save_manager_settings_locked(){
+ # Preserve the service-readable config directory mode (root:nogroup 0750).
+ # The settings file itself is private; do not chmod the whole directory 0700.
+ if [[ ! -d "$CONFIG_DIR" ]]; then install -d -o root -g nogroup -m 0750 "$CONFIG_DIR"; fi
  local tmp
  tmp="$(mktemp "$CONFIG_DIR/.manager.env.XXXXXX")" || return 1
  {
@@ -1099,6 +1132,7 @@ save_manager_settings(){
  chmod 0600 "$tmp" || { rm -f "$tmp"; return 1; }
  mv -f "$tmp" "$MANAGER_SETTINGS_FILE" || { rm -f "$tmp"; return 1; }
 }
+save_manager_settings(){ with_manager_lock save_manager_settings_locked "$@"; }
 settings_menu(){
  need_root
  local old_port="$PORT_BASE" old_protocols="$PROTOCOLS" old_max="$MAX_INSTANCES"
