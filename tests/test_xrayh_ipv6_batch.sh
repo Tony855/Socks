@@ -11,6 +11,8 @@ bash "$script" --help | grep -Fq -- '--install'
 # and rollback must restore all three coupled deployment artifacts.
 grep -Fq 'preflight_install(){' "$script"
 grep -Fq 'discover_pool(){' "$script"
+grep -Fq 'show_plan(){' "$script"
+grep -Fq 'show_plan' "$script"
 grep -Fq 'snapshot_deployment(){' "$script"
 grep -Fq 'restore_deployment(){' "$script"
 grep -Fq 'activate_deployment(){' "$script"
