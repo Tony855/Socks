@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # XrayH IPv6 Batch: one public IPv4 ingress, automatically discovered IPv6 egress pool.
-# Version: 1.0.0
+# Version: 2.2.0
 set -Eeuo pipefail
 umask 077
 
-VERSION="2.1.0"
+VERSION="2.2.0"
 CONFIG_DIR="/etc/xrayH-ipv6-batch"
 CONFIG_FILE="$CONFIG_DIR/config.json"
 SERVICE_FILE="/etc/systemd/system/xrayH-ipv6-batch.service"
@@ -22,6 +22,10 @@ USERNAME="${USERNAME:-}"
 PASSWORD="${PASSWORD:-}"
 EGRESS_STRATEGY="${EGRESS_STRATEGY:-ForceIPv6}"
 MAX_INSTANCES="${MAX_INSTANCES:-256}"
+IPV6_PROBE_JOBS="${IPV6_PROBE_JOBS:-16}"
+IPV6_PROBE_CONNECT_TIMEOUT="${IPV6_PROBE_CONNECT_TIMEOUT:-2}"
+IPV6_PROBE_TIMEOUT="${IPV6_PROBE_TIMEOUT:-5}"
+IPV6_PROBE_TOTAL_TIMEOUT="${IPV6_PROBE_TOTAL_TIMEOUT:-20}"
 OLD_ENABLED=0
 OLD_ACTIVE=0
 CANDIDATES=()
@@ -32,7 +36,7 @@ log(){ printf '[XrayH-batch] %s\n' "$*"; }
 die(){ log "错误：$*" >&2; exit 1; }
 usage(){
 cat <<'EOF'
-XrayH IPv6 Batch 2.1.0
+XrayH IPv6 Batch 2.2.0
 自动读取网卡全部可用公网 IPv6：每个 IPv6 对应一个独立入站端口。
 所有客户端连接同一公网 IPv4，使用不同端口选择不同 IPv6 出口。
 
@@ -49,6 +53,10 @@ XrayH IPv6 Batch 2.1.0
   UUID              VMess 用户 UUID（不提供则自动生成）
   EGRESS_STRATEGY   ForceIPv6（默认）或 UseIPv6
   MAX_INSTANCES     最大实例数，默认 256
+  IPV6_PROBE_JOBS   IPv6 并发检测数，默认 16，范围 1-64
+  IPV6_PROBE_CONNECT_TIMEOUT 单地址连接超时秒数，默认 2
+  IPV6_PROBE_TIMEOUT 单地址公网验证超时秒数，默认 5
+  IPV6_PROBE_TOTAL_TIMEOUT 本轮检测等待上限秒数，默认 20
   XRAY_BIN          Xray 二进制绝对路径
 
 示例：
@@ -117,22 +125,120 @@ PY
  # Deduplicate while preserving kernel enumeration order.
  mapfile -t CANDIDATES < <(printf '%s\n' "${CANDIDATES[@]}" | awk 'NF && !seen[$0]++')
 }
+validate_probe_settings(){
+ [[ "$MAX_INSTANCES" =~ ^[1-9][0-9]*$ ]] || die "MAX_INSTANCES 必须为正整数"
+ [[ "$IPV6_PROBE_JOBS" =~ ^[1-9][0-9]*$ ]] && (( 10#$IPV6_PROBE_JOBS <= 64 )) || die "IPV6_PROBE_JOBS 必须为 1-64"
+ [[ "$IPV6_PROBE_CONNECT_TIMEOUT" =~ ^[1-9][0-9]*$ ]] && (( 10#$IPV6_PROBE_CONNECT_TIMEOUT <= 10 )) || die "IPV6_PROBE_CONNECT_TIMEOUT 必须为 1-10 秒"
+ [[ "$IPV6_PROBE_TIMEOUT" =~ ^[1-9][0-9]*$ ]] && (( 10#$IPV6_PROBE_TIMEOUT <= 20 )) || die "IPV6_PROBE_TIMEOUT 必须为 1-20 秒"
+ (( 10#$IPV6_PROBE_CONNECT_TIMEOUT < 10#$IPV6_PROBE_TIMEOUT )) || die "IPV6_PROBE_TIMEOUT 必须大于连接超时"
+ [[ "$IPV6_PROBE_TOTAL_TIMEOUT" =~ ^[1-9][0-9]*$ ]] && (( 10#$IPV6_PROBE_TOTAL_TIMEOUT <= 120 )) || die "IPV6_PROBE_TOTAL_TIMEOUT 必须为 1-120 秒"
+}
 validate_egress_pool(){
  VALIDATED=()
- local addr observed route
- for addr in "${CANDIDATES[@]}"; do
-   route="$(ip -6 route get 2606:4700:4700::1111 from "$addr" 2>&1 || true)"
-   [[ -n "$route" && "$route" != *" unreachable "* && "$route" != *" Network is unreachable"* ]] || {
-     log "跳过 $addr：没有可用 IPv6 路由"; continue;
-   }
-   observed="$(curl -6fsS --interface "$addr" --connect-timeout 4 --max-time 10 https://api64.ipify.org 2>/dev/null || true)"
-   [[ "$observed" == "$addr" ]] || {
-     log "跳过 $addr：公网出口校验不匹配（观测：${observed:-失败}）"; continue;
-   }
-   VALIDATED+=("$addr")
-   log "IPv6 可用：$addr"
-   (( ${#VALIDATED[@]} < MAX_INSTANCES )) || { log "达到 MAX_INSTANCES=$MAX_INSTANCES 上限"; break; }
- done
+ local probe_output status addr reason
+ (("${#CANDIDATES[@]}" > 0)) || die "没有发现公网 IPv6 地址"
+ validate_probe_settings
+ log "并发验证 IPv6 出口：${#CANDIDATES[@]} 个（并发 ${IPV6_PROBE_JOBS}，单地址超时 ${IPV6_PROBE_TIMEOUT}s，总等待上限 ${IPV6_PROBE_TOTAL_TIMEOUT}s）"
+ probe_output="$(python3 - "$IPV6_PROBE_JOBS" "$IPV6_PROBE_CONNECT_TIMEOUT" "$IPV6_PROBE_TIMEOUT" "$IPV6_PROBE_TOTAL_TIMEOUT" "${CANDIDATES[@]}" <<'PY'
+import concurrent.futures
+import ipaddress
+import subprocess
+import sys
+import time
+
+jobs, connect_timeout, probe_timeout, total_timeout = map(int, sys.argv[1:5])
+addresses = sys.argv[5:]
+target = "2606:4700:4700::1111"
+
+def probe(addr):
+    try:
+        route = subprocess.run(
+            ["ip", "-6", "route", "get", target, "from", addr],
+            capture_output=True, text=True, timeout=2, check=False)
+    except subprocess.TimeoutExpired:
+        return False, "路由查询超时"
+    if route.returncode != 0 or "unreachable" in route.stdout.lower():
+        return False, "没有可用 IPv6 路由"
+    try:
+        result = subprocess.run(
+            ["curl", "-6fsS", "--noproxy", "*", "--interface", addr,
+             "--connect-timeout", str(connect_timeout),
+             "--max-time", str(probe_timeout), "--retry", "0",
+             "https://api64.ipify.org"],
+            capture_output=True, text=True, timeout=probe_timeout + 1,
+            check=False)
+    except subprocess.TimeoutExpired:
+        return False, "公网出口检测超时"
+    if result.returncode != 0:
+        return False, "公网出口连接失败"
+    try:
+        observed = ipaddress.ip_address(result.stdout.strip())
+        expected = ipaddress.ip_address(addr)
+    except ValueError:
+        return False, "公网出口返回无效地址"
+    if observed != expected:
+        return False, "公网出口地址不匹配"
+    return True, ""
+
+executor = concurrent.futures.ThreadPoolExecutor(max_workers=jobs)
+future_to_addr = {executor.submit(probe, addr): addr for addr in addresses}
+pending = set(future_to_addr)
+results = {}
+deadline = time.monotonic() + total_timeout
+completed = 0
+timed_out = False
+while pending:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        timed_out = True
+        break
+    done, pending = concurrent.futures.wait(
+        pending, timeout=remaining,
+        return_when=concurrent.futures.FIRST_COMPLETED)
+    if not done:
+        timed_out = True
+        break
+    for future in done:
+        addr = future_to_addr[future]
+        try:
+            results[addr] = future.result()
+        except Exception:
+            results[addr] = (False, "检测进程异常")
+        completed += 1
+    good = sum(1 for ok, _ in results.values() if ok)
+    print(f"[XrayH-batch] IPv6 探测进度：{completed}/{len(addresses)}（成功 {good}，失败 {completed-good}）",
+          file=sys.stderr, flush=True)
+
+if timed_out:
+    for future in pending:
+        addr = future_to_addr[future]
+        results[addr] = (False, "达到本轮总检测等待上限")
+        future.cancel()
+    executor.shutdown(wait=False, cancel_futures=True)
+else:
+    executor.shutdown(wait=True)
+
+for addr in addresses:
+    ok, reason = results.get(addr, (False, "未完成检测"))
+    if ok:
+        print(f"OK\t{addr}")
+    else:
+        print(f"FAIL\t{addr}\t{reason}")
+PY
+)" || die "IPv6 并发检测器执行失败"
+ while IFS=$'\t' read -r status addr reason; do
+   [[ -n "$addr" ]] || continue
+   if [[ "$status" == OK ]]; then
+     VALIDATED+=("$addr")
+     log "IPv6 可用：$addr"
+   else
+     log "跳过 $addr：${reason:-检测失败}"
+   fi
+ done <<< "$probe_output"
+ if (("${#VALIDATED[@]}" > MAX_INSTANCES)); then
+   VALIDATED=("${VALIDATED[@]:0:MAX_INSTANCES}")
+   log "达到 MAX_INSTANCES=$MAX_INSTANCES 上限"
+ fi
  (( ${#VALIDATED[@]} > 0 )) || die "没有通过路由及真实公网出口验证的 IPv6 地址"
  (( 10#$PORT_BASE + ${#VALIDATED[@]} * ${#VALID_PROTOCOLS[@]} - 1 <= 65535 )) || die "IPv6 与协议组合数量超出 TCP 端口范围"
 }
