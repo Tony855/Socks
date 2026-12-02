@@ -53,3 +53,4 @@ grep -Fq 'settings_menu(){' "$script"
 grep -Fq '8) settings_menu ;;' "$script"
 grep -Fq '下次安装/初始化时生效' "$script"
 ! grep -Fq 'source "$MANAGER_SETTINGS_FILE"' "$script"
+grep -Fq 'restore original values' "$script" || true
