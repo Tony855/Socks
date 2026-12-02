@@ -15,6 +15,7 @@
 ## 支持
 
 - 本地 IPv4 入站：SOCKS5、HTTP、VMess（VMess 使用 TCP）。
+- IPv4 入站支持本机公网地址直接绑定（`local`）和公网 IPv4 经上游 NAT 映射到本机地址（`nat`）；NAT 模式需要用户自行配置端口转发和云防火墙。
 - 出站：Xray freedom 直连，源地址为指定的本机全局 IPv6；通过 outbound `targetStrategy` 选择 `UseIPv6` 或 `ForceIPv6`。
 - 独立配置、systemd 服务和日志路径：`/etc/xrayH-ipv6/config.json`、`xrayH-ipv6.service`、`/var/log/xrayH-ipv6/`。
 - 写入前运行官方 Xray Core 的 `run -test`；原子替换配置并在服务重启失败时尝试回滚。
@@ -29,13 +30,14 @@ bash -n XrayH-ipv6.sh
 ./XrayH-ipv6.sh
 ```
 
-交互时填写本机公网 IPv4 入站地址、IPv6 出站源地址、入站协议/端口和客户端认证。地址必须配置在本机网卡上。请在主机和云防火墙仅开放需要的 IPv4 入站端口。
+交互时填写本机公网 IPv4 入站地址、IPv6 出站源地址、入站协议/端口和客户端认证。本机绑定模式要求公网 IPv4 配置在本机网卡；NAT 模式则填写公网映射地址和本机实际监听地址。NAT 模式不会自动修改上游路由器或云 NAT 规则，必须提前配置端口转发。请在主机和云防火墙仅开放需要的 IPv4 入站端口。
 
 ## 限制与安全
 
 - SOCKS5/HTTP 入站本身不加密；认证不等于加密。公网使用时请配置防火墙来源限制，或选择有 TLS/安全传输的接入方式。
 - VMess 当前使用 TCP，脚本未配置 TLS/WS。不要把它视为默认安全的公网传输。
 - `UseIPv6` 是 IPv6 优先策略，不等于严格 IPv6-only；需要禁止 IPv4 回退时选择 `ForceIPv6`。
+- 服务以 `nobody` 运行，因此入站端口限制为 1024–65535，不授予绑定特权端口的额外 capability。
 - Xray 配置测试仅验证配置结构。真实验证出站公网源 IP，需在部署机器上发起 IPv6 请求，例如 `curl -6 https://api64.ipify.org`；还需检查防火墙、IPv6 路由和目标站点是否支持 IPv6。
 
 ## CI
