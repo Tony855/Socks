@@ -7,6 +7,7 @@ trap 'rm -rf "$tmp"' EXIT
 command -v jq >/dev/null
 source "$script"
 [[ -n "$xray_bin_override" ]] && XRAY_BIN="$xray_bin_override"
+[[ "$(bash "$script" --version)" == "1.2.0" ]] || fail 'XrayH version mismatch'
 pass=0
 fail() { echo "FAIL: $*" >&2; exit 1; }
 # Exercise the real listener probe against a temporary loopback TCP server.
