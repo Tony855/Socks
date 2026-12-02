@@ -605,7 +605,7 @@ for inbound in server.get("inbounds", []):
         users=settings.get("clients")
         if not isinstance(users,list) or not users: raise ValueError("vmess inbound clients missing")
         for u in users: u["id"]=creds["uuid"]
-with open(server_path,"w",encoding="utf-8") as f: json.dump(server,f,ensure_ascii=False,indent=2); f.write("\\n")
+with open(server_path,"w",encoding="utf-8") as f: json.dump(server,f,ensure_ascii=False,indent=2); f.write("\n")
 names=sorted(n for n in os.listdir(clients_dir) if n=="client-all.json" or (n.startswith("client-") and n.endswith(".json")))
 if "client-all.json" not in names: raise ValueError("client-all.json missing")
 counts={p:0 for p in protocols}
@@ -630,12 +630,12 @@ for name in names:
             if not settings.get("vnext"): raise ValueError(f"{name}: vnext missing")
         counts[proto]+=1
     tmp=path+".new"
-    with open(tmp,"w",encoding="utf-8") as f: json.dump(cfg,f,ensure_ascii=False,indent=2); f.write("\\n")
+    with open(tmp,"w",encoding="utf-8") as f: json.dump(cfg,f,ensure_ascii=False,indent=2); f.write("\n")
     os.chmod(tmp,0o600); os.replace(tmp,path)
 if any(v==0 for v in counts.values()): raise ValueError(f"client outbound missing: {counts}")
 os.chmod(clients_dir,0o700)
 with open(credentials_path,"w",encoding="utf-8") as f:
-    for k,v in creds.items(): f.write(f"{k}={v}\\n")
+    for k,v in creds.items(): f.write(f"{k}={v}\n")
 os.chmod(credentials_path,0o600)
 PY
   then
