@@ -43,6 +43,77 @@ bash -n XrayH-ipv6.sh
 - 服务以 `nobody` 运行，因此入站端口限制为 1024–65535，不授予绑定特权端口的额外 capability。
 - Xray 配置测试仅验证配置结构。SOCKS5/HTTP 会自动执行真实代理出口检测；VMess 需要使用 VMess 客户端进行端到端验证。出口检测服务不可达、IPv6 路由异常或实际出口地址与配置不一致时，部署会失败并回滚。
 
+## VMess 客户端端到端验证（生产部署必做）
+
+VMess 安装阶段只检查 Xray 服务进程和 TCP 监听，不会自动验证客户端认证或公网 IPv6 出口。请在**另一台真实客户端设备**执行以下步骤；不要在中继服务器本机用 loopback 测试代替公网验证。
+
+1. 在客户端安装 Xray Core，创建 `client.json`。将 `SERVER_PUBLIC_IPV4`、`21080` 和 `VMESS_UUID` 替换为服务端实际公网 IPv4、端口和安装时生成/填写的 UUID：
+
+```json
+{
+  "log": { "loglevel": "warning" },
+  "inbounds": [
+    {
+      "listen": "127.0.0.1",
+      "port": 10808,
+      "protocol": "socks",
+      "settings": { "auth": "noauth", "udp": false }
+    }
+  ],
+  "outbounds": [
+    {
+      "protocol": "vmess",
+      "settings": {
+        "vnext": [
+          {
+            "address": "SERVER_PUBLIC_IPV4",
+            "port": 21080,
+            "users": [
+              {
+                "id": "VMESS_UUID",
+                "alterId": 0,
+                "security": "auto"
+              }
+            ]
+          }
+        ]
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "security": "none"
+      }
+    }
+  ]
+}
+```
+
+2. 在客户端终端先检查配置，再启动客户端：
+
+```bash
+xray run -test -config client.json
+xray run -config client.json
+```
+
+3. 在客户端另一个终端通过本地 SOCKS 端口访问 IPv6 检测服务：
+
+```bash
+curl --fail --show-error --proxy socks5h://127.0.0.1:10808 https://api64.ipify.org
+```
+
+返回值必须是服务端配置的 `EGRESS_IPV6`，且必须是 IPv6 地址。若返回其他地址、连接失败或认证失败，VMess 端到端验证不通过。再检查 IPv4-only 目标在 `ForceIPv6` 下不能经此代理成功：
+
+```bash
+curl --fail --max-time 10 --proxy socks5h://127.0.0.1:10808 https://ipv4.icanhazip.com
+```
+
+此 IPv4-only 请求预期失败；如果成功，需调查是否存在 IPv4 回退或配置未生效。完成后停止客户端进程。测试前确保客户端能访问服务端 TCP 端口，云防火墙和主机防火墙已限制来源 IP。
+
+> 安全提示：当前 VMess 入站未启用 TLS，以上示例的 `security: none` 是明文 TCP 传输。仅在受信任网络或已严格限制来源 IP 的测试环境使用，不应将其视为安全的公网传输方案。
+
+### CI VMess 集成测试边界
+
+CI 使用真实 Xray Core 客户端与服务端进行 VMess 握手，并从 IPv4 loopback 入站访问 IPv6-only 的 `::1` HTTP 测试目标。这验证 VMess 协议、认证和 IPv6 出站链路，不等同于真实公网 IPv6 地址、NAT 或云防火墙验证；生产公网测试仍需按上面的步骤执行。
+
 ## CI
 
 ```bash
