@@ -48,6 +48,7 @@ XRAY_BIN='relative/xray'
 if validate_xray_path >/dev/null 2>&1; then fail 'relative Xray path accepted'; fi
 XRAY_BIN='/tmp/xray binary'
 if validate_xray_path >/dev/null 2>&1; then fail 'whitespace Xray path accepted'; fi
+XRAY_BIN="$xray_bin_override"
 preflight_dependencies || fail 'required host dependencies unavailable in CI'
 pass=$((pass+9))
 
