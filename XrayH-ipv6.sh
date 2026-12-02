@@ -88,7 +88,7 @@ PY
 }
 
 generate_config() {
- local proto="$INBOUND_PROTOCOL" listen="$INBOUND_IPV4" port="$INBOUND_PORT"
+ local proto="$INBOUND_PROTOCOL" listen="$INBOUND_IPV4" port="$INBOUND_PORT" strategy="${EGRESS_STRATEGY:-ForceIPv6}"
  case "$proto" in socks|http|vmess) ;; *) die "本地入站只支持 socks/http/vmess"; return 1 ;; esac
  valid_global_ipv4 "$listen" || { die "入站必须使用公网 IPv4 地址"; return 1; }
  valid_port "$port" || { die "入站端口无效"; return 1; }
@@ -98,6 +98,7 @@ generate_config() {
  fi
  if [[ "$proto" == vmess ]] && ! valid_uuid "$INBOUND_UUID"; then die "本地 VMess UUID 无效"; return 1; fi
  valid_global_ipv6 "$EGRESS_IPV6" || { die "IPv6 出站地址无效"; return 1; }
+ case "$strategy" in UseIPv6|ForceIPv6) ;; *) die "IPv6 出站策略只支持 UseIPv6 或 ForceIPv6"; return 1 ;; esac
  jq -n --arg proto "$proto" --arg listen "$listen" --arg user "$INBOUND_USER" --arg pass "$INBOUND_PASS" --arg uuid "$INBOUND_UUID" --arg ipv6 "$EGRESS_IPV6" --argjson port "$port" '
    {log:{loglevel:"warning",access:"/var/log/xrayH-ipv6/access.log",error:"/var/log/xrayH-ipv6/error.log"},
     inbounds:[{listen:$listen,port:$port,protocol:$proto,tag:"ipv4-in",
@@ -105,8 +106,8 @@ generate_config() {
         elif $proto=="http" then {accounts:[{user:$user,pass:$pass}]}
         else {clients:[{id:$uuid,alterId:0}]} end)}
       + (if $proto=="vmess" then {streamSettings:{network:"tcp"}} else {} end)],
-    outbounds:[{protocol:"freedom",tag:"direct-ipv6",sendThrough:$ipv6,sockopt:{domainStrategy:"UseIPv6"}}],
-    routing:{domainStrategy:"UseIPv6",rules:[{type:"field",inboundTag:["ipv4-in"],outboundTag:"direct-ipv6"}]}}'
+    outbounds:[{protocol:"freedom",tag:"direct-ipv6",sendThrough:$ipv6,targetStrategy:$strategy}],
+    routing:{rules:[{type:"field",inboundTag:["ipv4-in"],outboundTag:"direct-ipv6"}]}}'
 }
 
 write_config_and_restart() {
@@ -226,11 +227,13 @@ UNIT
      log "警告：旧服务恢复启动失败，请检查 journalctl -u xrayH-ipv6.service"
      rollback_failed=1
    fi
-   [[ -n "$service_backup" ]] && rm -f "$service_backup"
    if (( rollback_failed )); then
      log "严重错误：回滚不完整；请人工核对配置文件、服务文件及 systemd 状态"
+     [[ -n "$backup" ]] && log "旧配置备份保留在：$backup"
+     [[ -n "$service_backup" ]] && log "旧服务文件备份保留在：$service_backup"
    else
-     log "回滚操作已完成；请确认旧服务状态"
+     [[ -n "$service_backup" ]] && rm -f "$service_backup"
+     log "回滚操作已完成；旧服务文件和配置已恢复"
    fi
    return 1
  }
@@ -256,11 +259,12 @@ UNIT
 
 prompt_and_run() {
  local a
- INBOUND_PROTOCOL=socks; INBOUND_PORT=21080; INBOUND_USER=""; INBOUND_PASS=""; INBOUND_UUID=""
+ INBOUND_PROTOCOL=socks; INBOUND_PORT=21080; INBOUND_USER=""; INBOUND_PASS=""; INBOUND_UUID=""; EGRESS_STRATEGY="${EGRESS_STRATEGY:-ForceIPv6}"
  INBOUND_IPV4="$(local_ipv4 2>/dev/null || true)"
  EGRESS_IPV6="$(local_ipv6 2>/dev/null || true)"
  read -r -p "本机公网 IPv4 入站地址 [$INBOUND_IPV4]: " a; [[ -n "$a" ]] && INBOUND_IPV4="$a"
  read -r -p "本机公网 IPv6 出站源地址 [$EGRESS_IPV6]: " a; [[ -n "$a" ]] && EGRESS_IPV6="$a"
+ read -r -p "IPv6 策略 UseIPv6/ForceIPv6 (默认 ForceIPv6): " a; [[ -n "$a" ]] && EGRESS_STRATEGY="$a"
  read -r -p "入站协议 socks/http/vmess (默认 socks): " a; [[ -n "$a" ]] && INBOUND_PROTOCOL="$a"
  read -r -p "入站端口 (默认 21080): " a; [[ -n "$a" ]] && INBOUND_PORT="$a"
  if [[ "$INBOUND_PROTOCOL" == socks || "$INBOUND_PROTOCOL" == http ]]; then
