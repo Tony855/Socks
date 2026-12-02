@@ -99,7 +99,7 @@ generate_config() {
  if [[ "$proto" == vmess ]] && ! valid_uuid "$INBOUND_UUID"; then die "本地 VMess UUID 无效"; return 1; fi
  valid_global_ipv6 "$EGRESS_IPV6" || { die "IPv6 出站地址无效"; return 1; }
  case "$strategy" in UseIPv6|ForceIPv6) ;; *) die "IPv6 出站策略只支持 UseIPv6 或 ForceIPv6"; return 1 ;; esac
- jq -n --arg proto "$proto" --arg listen "$listen" --arg user "$INBOUND_USER" --arg pass "$INBOUND_PASS" --arg uuid "$INBOUND_UUID" --arg ipv6 "$EGRESS_IPV6" --argjson port "$port" '
+ jq -n --arg proto "$proto" --arg listen "$listen" --arg user "$INBOUND_USER" --arg pass "$INBOUND_PASS" --arg uuid "$INBOUND_UUID" --arg ipv6 "$EGRESS_IPV6" --arg strategy "$strategy" --argjson port "$port" '
    {log:{loglevel:"warning",access:"/var/log/xrayH-ipv6/access.log",error:"/var/log/xrayH-ipv6/error.log"},
     inbounds:[{listen:$listen,port:$port,protocol:$proto,tag:"ipv4-in",
       settings:(if $proto=="socks" then {auth:"password",accounts:[{user:$user,pass:$pass}],udp:false}
