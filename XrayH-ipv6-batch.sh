@@ -146,7 +146,7 @@ scan(){
     local proto_index=0 proto
     for proto in "${VALID_PROTOCOLS[@]}"; do
       port=$((10#$PORT_BASE+i* ${#VALID_PROTOCOLS[@]} + proto_index))
-      printf '%-5s %-40s %-8s %-8s %s:%s\n' "$((i+1))" "$addr" "$proto" "$port" "$PUBLIC_IPV4" "$port"
+      printf '%-5s %-40s %-8s %-8s %s:%s\n' $((i* ${#VALID_PROTOCOLS[@]}+proto_index+1)) "$addr" "$proto" "$port" "$PUBLIC_IPV4" "$port"
       ((proto_index+=1))
     done
     ((i+=1))
