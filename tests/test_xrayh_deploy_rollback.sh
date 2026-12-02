@@ -19,7 +19,13 @@ printf '%s\n' "$*" >> "$SYSTEMCTL_CALL_LOG"
 if [[ "$1" == daemon-reload && "${FAIL_SYSTEMCTL_DAEMON_RELOAD:-0}" == 1 ]]; then exit 1; fi
 if [[ "$1" == enable && "${FAIL_SYSTEMCTL_ENABLE:-0}" == 1 ]]; then exit 1; fi
 if [[ "$1" == restart && "${FAIL_SYSTEMCTL_RESTART:-0}" == 1 ]]; then exit 1; fi
-if [[ "$1" == is-active ]]; then exit 0; fi
+if [[ "$1" == is-active ]]; then
+  if [[ "${FAIL_SYSTEMCTL_IS_ACTIVE_AFTER_FIRST:-0}" == 1 ]]; then
+    count="$(grep -c '^is-active' "$SYSTEMCTL_CALL_LOG" || true)"
+    (( count < 2 )) || exit 1
+  fi
+  exit 0
+fi
 exit 0
 MOCK
 chmod +x "$tmp/bin/systemctl"
@@ -290,6 +296,20 @@ grep -Fxq 'old-service' "$SERVICE_FILE" || { echo 'FAIL: egress failure did not 
 grep -Fq 'IPv6 代理端到端出口验证失败' "$tmp/egress-failure.log" || { echo 'FAIL: egress failure reason was not reported' >&2; exit 1; }
 echo 'PASS: IPv6 egress failure triggered rollback and restored prior deployment'
 unset FAIL_XRAY_EGRESS
+
+# A restored old unit is not considered healthy until systemd reports it active.
+export FAIL_XRAY_EGRESS=1 FAIL_SYSTEMCTL_IS_ACTIVE_AFTER_FIRST=1
+printf 'old-config\n' > "$CONFIG_FILE"
+printf 'old-service\n' > "$SERVICE_FILE"
+if write_config_and_restart > "$tmp/old-service-active-failure.log" 2>&1; then
+  echo 'FAIL: deployment unexpectedly succeeded after old service active check failed' >&2
+  exit 1
+fi
+grep -Fq '旧服务恢复启动或 active 状态验证失败' "$tmp/old-service-active-failure.log" || { echo 'FAIL: rollback did not verify restored service active state' >&2; cat "$tmp/old-service-active-failure.log" >&2; exit 1; }
+old_config_backup="$(sed -n 's/.*旧配置备份保留在：//p' "$tmp/old-service-active-failure.log" | tail -n 1)"
+[[ -n "$old_config_backup" && -f "$old_config_backup" ]] || { echo 'FAIL: rollback recovery backup was not retained after old service active failure' >&2; exit 1; }
+echo 'PASS: rollback verifies restored old service active state and retains recovery backup on failure'
+unset FAIL_XRAY_EGRESS FAIL_SYSTEMCTL_IS_ACTIVE_AFTER_FIRST
 
 # First-install failure must remove candidate files because no previous deployment exists.
 unset FAIL_SYSTEMCTL_RESTART
