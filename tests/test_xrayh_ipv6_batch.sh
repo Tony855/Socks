@@ -3,11 +3,14 @@ set -Eeuo pipefail
 script="${1:-XrayH-ipv6-batch.sh}"
 
 bash -n "$script"
-[[ "$(bash "$script" --version)" == "2.4.0" ]]
+[[ "$(bash "$script" --version)" == "2.5.0" ]]
 bash "$script" --help | grep -Fq -- '--scan'
 bash "$script" --help | grep -Fq -- '--install'
 bash "$script" --help | grep -Fq -- '--rotate-credentials'
 grep -Fq 'rotate_credentials(){' "$script"
+grep -Fq 'credentials_menu(){' "$script"
+grep -Fq '按 SOCKS 协议轮换' "$script"
+grep -Fq '指定实例序号轮换' "$script"
 
 # Architecture safety invariants: validation must happen before activation,
 # and rollback must restore all three coupled deployment artifacts.

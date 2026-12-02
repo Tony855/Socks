@@ -22,7 +22,7 @@ jobs:
           bash -n Xraysocks-DFauth.sh
           bash -n XrayL.sh
           bash -n XrayH-ipv6.sh
-          bash -n XrayH-ipv6-batch.sh
+          bash -n scripts/XrayH-ipv6-batch.sh
       - name: Check version consistency
         shell: bash
         run: |
@@ -40,11 +40,11 @@ jobs:
           ! grep -Fq 'rm -rf /var/log/xrayL' Xraysocks-DFauth.sh
           grep -Fq 'touch /var/log/xrayL/access.log /var/log/xrayL/error.log' Xraysocks-DFauth.sh
       - name: XrayH IPv6 batch installer architecture tests
-        run: bash tests/test_xrayh_ipv6_batch.sh XrayH-ipv6-batch.sh
+        run: bash tests/test_xrayh_ipv6_batch.sh scripts/XrayH-ipv6-batch.sh
       - name: XrayH parallel IPv6 egress probe tests
-        run: bash tests/test_xrayh_ipv6_parallel_probe.sh XrayH-ipv6-batch.sh
+        run: bash tests/test_xrayh_ipv6_parallel_probe.sh scripts/XrayH-ipv6-batch.sh
       - name: XrayH batch EXIT trap scope and rollback cleanup test
-        run: sudo bash tests/test_xrayh_batch_exit_trap.sh XrayH-ipv6-batch.sh
+        run: sudo bash tests/test_xrayh_batch_exit_trap.sh scripts/XrayH-ipv6-batch.sh
       - name: Public IPv4 and exporter tests
         run: bash tests/test_public_ip.sh Xraysocks-DFauth.sh
       - name: Runtime config merge tests
@@ -64,19 +64,22 @@ jobs:
           echo "XRAY_BIN=/tmp/xray-core" >> "$GITHUB_ENV"
       - name: XrayH IPv6 batch multi-protocol and bundled client tests
         shell: bash
-        run: bash tests/test_xrayh_ipv6_batch_multi_protocol.sh XrayH-ipv6-batch.sh
+        run: bash tests/test_xrayh_ipv6_batch_multi_protocol.sh scripts/XrayH-ipv6-batch.sh
       - name: XrayH IPv6 batch generated config validation
         shell: bash
-        run: bash tests/test_xrayh_ipv6_batch_config.sh XrayH-ipv6-batch.sh
+        run: bash tests/test_xrayh_ipv6_batch_config.sh scripts/XrayH-ipv6-batch.sh
       - name: XrayH IPv6 batch deployment rollback integration
         shell: bash
-        run: sudo bash tests/test_xrayh_ipv6_batch_rollback.sh XrayH-ipv6-batch.sh
+        run: sudo bash tests/test_xrayh_ipv6_batch_rollback.sh scripts/XrayH-ipv6-batch.sh
       - name: XrayH credential rotation and rollback tests
         shell: bash
-        run: sudo bash tests/test_xrayh_credential_rotation.sh XrayH-ipv6-batch.sh
+        run: sudo bash tests/test_xrayh_credential_rotation.sh scripts/XrayH-ipv6-batch.sh
+      - name: XrayH targeted credential rotation tests
+        shell: bash
+        run: sudo bash tests/test_xrayh_targeted_credential_rotation.sh scripts/XrayH-ipv6-batch.sh
       - name: XrayH client config regeneration and export tests
         shell: bash
-        run: sudo bash tests/test_xrayh_client_config_manager.sh XrayH-ipv6-batch.sh
+        run: sudo bash tests/test_xrayh_client_config_manager.sh scripts/XrayH-ipv6-batch.sh
       - name: XrayH IPv6 and multi-protocol tests
         shell: bash
         run: |

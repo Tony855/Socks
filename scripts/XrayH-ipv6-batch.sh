@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # XrayH IPv6 Batch: one public IPv4 ingress, automatically discovered IPv6 egress pool.
-# Version: 2.4.0
+# Version: 2.5.0
 set -Eeuo pipefail
 umask 077
 
-VERSION="2.4.0"
+VERSION="2.5.0"
 CONFIG_DIR="/etc/xrayH-ipv6-batch"
 MANAGER_SETTINGS_FILE="$CONFIG_DIR/manager.env"
 CONFIG_FILE="$CONFIG_DIR/config.json"
@@ -60,12 +60,12 @@ load_manager_settings(){
 load_manager_settings
 usage(){
 cat <<'EOF'
-XrayH IPv6 Batch 2.4.0
+XrayH IPv6 Batch 2.5.0
 自动读取网卡全部可用公网 IPv6：每个 IPv6 对应一个独立入站端口。
 所有客户端连接同一公网 IPv4，使用不同端口选择不同 IPv6 出口。
 
 用法：
-  sudo ./XrayH-ipv6-batch.sh [--menu|--scan|--install|--status|--rotate-credentials|--help]
+  sudo ./XrayH-ipv6-batch.sh [--menu|--scan|--install|--status|--rotate-credentials [all|socks|http|vmess|实例序号]|--help]
 
 可选环境变量：
   PUBLIC_IPV4       客户端连接的公网 IPv4（自动探测失败时必填）
@@ -574,76 +574,132 @@ install_all(){
 
 rotate_credentials(){
   need_root
+  local selection="${1:-all}"
   [[ -s "$CONFIG_FILE" && -s "$STATE_FILE" && -d "$CLIENT_CONFIG_DIR" ]] || { log "未找到完整部署配置；请先完成安装"; return 1; }
   resolve_xray
-  local stage backup had_unit=0
+  local stage backup had_unit=0 file
   stage="$(mktemp -d "$CONFIG_DIR/.rotate-stage.XXXXXX")" || die "无法创建认证轮换暂存目录"
   backup="$(mktemp -d "$CONFIG_DIR/.rotate-backup.XXXXXX")" || { rm -rf "$stage"; die "无法创建认证轮换备份目录"; }
-  if ! cp -a "$CONFIG_FILE" "$stage/config.json" || ! cp -a "$STATE_FILE" "$stage/config.json.instances" ||
-     ! mkdir -m 0700 "$stage/clients" || ! cp -a "$CLIENT_CONFIG_DIR/." "$stage/clients/"; then
+  if ! cp -a "$CONFIG_FILE" "$stage/config.json" ||
+     ! cp -a "$STATE_FILE" "$stage/config.json.instances" ||
+     ! install -d -m 0700 "$stage/clients" ||
+     ! cp -a "$CLIENT_CONFIG_DIR/." "$stage/clients/"; then
     rm -rf "$stage" "$backup"; log "暂存现有配置失败，未修改运行服务"; return 1
   fi
-  if ! python3 - "$stage/config.json" "$stage/clients" "$stage/credentials.txt" <<'PY'
+  if ! python3 - "$stage/config.json" "$stage/config.json.instances" "$stage/clients" "$selection" "$stage/credentials.txt" <<'PY'
 import json, os, secrets, sys, uuid
-server_path, clients_dir, credentials_path = sys.argv[1:]
+server_path, state_path, clients_dir, selection, credentials_path = sys.argv[1:]
+valid = {"socks", "http", "vmess"}
+rows=[]
+seen=set()
+with open(state_path, encoding="utf-8") as f:
+    for line in f:
+        cols=line.rstrip("\n").split("\t")
+        if len(cols)!=4: raise ValueError("instances.tsv 格式无效")
+        index, ipv6, port, proto = int(cols[0]), cols[1], int(cols[2]), cols[3]
+        if index < 1 or proto not in valid or index in seen: raise ValueError("instances.tsv 存在无效或重复实例")
+        seen.add(index); rows.append((index, ipv6, port, proto))
+if not rows: raise ValueError("instances.tsv 没有实例")
+if selection == "all":
+    selected=rows
+elif selection in valid:
+    selected=[r for r in rows if r[3]==selection]
+elif selection.isdigit() and int(selection)>0:
+    selected=[r for r in rows if r[0]==int(selection)]
+else:
+    raise ValueError("选择无效；请使用 all、socks、http、vmess 或实例序号")
+if not selected: raise ValueError("所选协议或实例不存在")
 with open(server_path, encoding="utf-8") as f: server=json.load(f)
-protocols={x.get("protocol") for x in server.get("inbounds", [])} & {"socks","http","vmess"}
-if not protocols: raise SystemExit("no supported inbound")
-creds={}
-if protocols & {"socks","http"}:
-    creds={"username":"xrayh"+secrets.token_hex(6),"password":secrets.token_urlsafe(32)}
-if "vmess" in protocols: creds["uuid"]=str(uuid.uuid4())
-for inbound in server.get("inbounds", []):
-    proto=inbound.get("protocol")
-    if proto not in protocols: continue
-    settings=inbound.get("settings", {})
+inbounds=server.get("inbounds")
+if not isinstance(inbounds,list): raise ValueError("服务端 inbounds 结构无效")
+rotated={}
+for index, ipv6, port, proto in selected:
+    matches=[x for x in inbounds if x.get("port")==port and x.get("protocol")==proto]
+    if len(matches)!=1: raise ValueError(f"实例 {index} 无法唯一匹配服务端入站")
+    settings=matches[0].get("settings",{})
     if proto in ("socks","http"):
         accounts=settings.get("accounts")
-        if not isinstance(accounts,list) or not accounts: raise ValueError("inbound accounts missing")
-        for a in accounts: a.update(user=creds["username"],pass_=creds["password"]); a["pass"]=a.pop("pass_")
+        if not isinstance(accounts,list) or not accounts: raise ValueError(f"实例 {index} 缺少账号")
+        cred={"username":"xrayh"+secrets.token_hex(6),"password":secrets.token_urlsafe(32)}
+        for account in accounts:
+            if not isinstance(account,dict): raise ValueError(f"实例 {index} 账号结构无效")
+            account["user"]=cred["username"]; account["pass"]=cred["password"]
     else:
         users=settings.get("clients")
-        if not isinstance(users,list) or not users: raise ValueError("vmess inbound clients missing")
-        for u in users: u["id"]=creds["uuid"]
+        if not isinstance(users,list) or not users: raise ValueError(f"实例 {index} 缺少 VMess 客户端")
+        cred={"uuid":str(uuid.uuid4())}
+        for user in users:
+            if not isinstance(user,dict): raise ValueError(f"实例 {index} VMess 用户结构无效")
+            user["id"]=cred["uuid"]
+    rotated[index]=(proto,cred)
 with open(server_path,"w",encoding="utf-8") as f: json.dump(server,f,ensure_ascii=False,indent=2); f.write("\n")
-names=sorted(n for n in os.listdir(clients_dir) if n=="client-all.json" or (n.startswith("client-") and n.endswith(".json")))
-if "client-all.json" not in names: raise ValueError("client-all.json missing")
-counts={p:0 for p in protocols}
-for name in names:
+all_path=os.path.join(clients_dir,"client-all.json")
+if os.path.islink(all_path) or not os.path.isfile(all_path): raise ValueError("client-all.json 缺失或不安全")
+with open(all_path,encoding="utf-8") as f: combined=json.load(f)
+combined_out=combined.get("outbounds")
+if not isinstance(combined_out,list): raise ValueError("client-all.json outbounds 结构无效")
+def update_outbound(out, proto, cred, index, filename):
+    if out.get("protocol") != proto: raise ValueError(f"{filename}: 实例 {index} 客户端协议不匹配")
+    settings=out.get("settings",{})
+    if proto in ("socks","http"):
+        servers=settings.get("servers")
+        if not isinstance(servers,list) or not servers: raise ValueError(f"{filename}: 实例 {index} 缺少服务器配置")
+        for srv in servers:
+            users=srv.get("users")
+            if not isinstance(users,list) or not users: raise ValueError(f"{filename}: 实例 {index} 缺少客户端账号")
+            for user in users:
+                user["user"]=cred["username"]; user["pass"]=cred["password"]
+    else:
+        vnext=settings.get("vnext")
+        if not isinstance(vnext,list) or not vnext: raise ValueError(f"{filename}: 实例 {index} 缺少 VMess vnext")
+        for endpoint in vnext:
+            users=endpoint.get("users")
+            if not isinstance(users,list) or not users: raise ValueError(f"{filename}: 实例 {index} 缺少 VMess 用户")
+            for user in users: user["id"]=cred["uuid"]
+def write_json_atomic(path, data):
+    tmp=path+f".new.{os.getpid()}"
+    fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+    try:
+        with os.fdopen(fd,"w",encoding="utf-8") as f:
+            json.dump(data,f,ensure_ascii=False,indent=2); f.write("\n")
+            f.flush(); os.fsync(f.fileno())
+        os.replace(tmp,path); os.chmod(path,0o600)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+for index,(proto,cred) in rotated.items():
+    name=f"client-{index:03d}.json"
     path=os.path.join(clients_dir,name)
-    if os.path.islink(path) or not os.path.isfile(path): raise ValueError("unsafe client file")
+    if os.path.islink(path) or not os.path.isfile(path): raise ValueError(f"{name} 缺失或不安全")
     with open(path,encoding="utf-8") as f: cfg=json.load(f)
-    for out in cfg.get("outbounds",[]):
-        proto=out.get("protocol")
-        if proto not in protocols: continue
-        settings=out.get("settings",{})
-        if proto in ("socks","http"):
-            servers=settings.get("servers")
-            if not isinstance(servers,list) or not servers: raise ValueError(f"{name}: servers missing")
-            for srv in servers:
-                users=srv.get("users")
-                if not isinstance(users,list) or not users: raise ValueError(f"{name}: users missing")
-                for u in users: u.update(user=creds["username"],pass_=creds["password"]); u["pass"]=u.pop("pass_")
-        else:
-            for endpoint in settings.get("vnext",[]):
-                for u in endpoint.get("users",[]): u["id"]=creds["uuid"]
-            if not settings.get("vnext"): raise ValueError(f"{name}: vnext missing")
-        counts[proto]+=1
-    tmp=path+".new"
-    with open(tmp,"w",encoding="utf-8") as f: json.dump(cfg,f,ensure_ascii=False,indent=2); f.write("\n")
-    os.chmod(tmp,0o600); os.replace(tmp,path)
-if any(v==0 for v in counts.values()): raise ValueError(f"client outbound missing: {counts}")
+    outs=cfg.get("outbounds")
+    if not isinstance(outs,list): raise ValueError(f"{name} outbounds 结构无效")
+    matches=[x for x in outs if x.get("tag")==f"proxy-out-{index}"]
+    if len(matches)!=1: raise ValueError(f"{name} 缺少唯一 proxy-out-{index}")
+    update_outbound(matches[0],proto,cred,index,name)
+    write_json_atomic(path,cfg)
+    all_matches=[x for x in combined_out if x.get("tag")==f"proxy-out-{index}"]
+    if len(all_matches)!=1: raise ValueError(f"client-all.json 缺少唯一 proxy-out-{index}")
+    update_outbound(all_matches[0],proto,cred,index,"client-all.json")
+write_json_atomic(all_path,combined)
 os.chmod(clients_dir,0o700)
 with open(credentials_path,"w",encoding="utf-8") as f:
-    for k,v in creds.items(): f.write(f"{k}={v}\n")
+    for index,(proto,cred) in rotated.items():
+        f.write(f"instance={index} protocol={proto}\n")
+        for key,value in cred.items(): f.write(f"{key}={value}\n")
 os.chmod(credentials_path,0o600)
 PY
   then
-    rm -rf "$stage" "$backup"; log "认证配置结构校验失败，现有服务未变更"; return 1
+    rm -rf "$stage" "$backup"; log "定向认证配置生成失败，现有服务未变更"; return 1
   fi
-  if ! "$XRAY_BIN" run -test -config "$stage/config.json" || ! "$XRAY_BIN" run -test -config "$stage/clients/client-all.json"; then
-    rm -rf "$stage" "$backup"; log "Xray 暂存配置验证失败，现有服务未变更"; return 1
+  if ! "$XRAY_BIN" run -test -config "$stage/config.json"; then
+    rm -rf "$stage" "$backup"; log "Xray 服务端暂存配置验证失败，现有服务未变更"; return 1
   fi
+  for file in "$stage"/clients/client-*.json "$stage/clients/client-all.json"; do
+    [[ -f "$file" ]] || continue
+    if ! "$XRAY_BIN" run -test -config "$file"; then
+      rm -rf "$stage" "$backup"; log "Xray 客户端暂存配置验证失败：$(basename "$file")；现有服务未变更"; return 1
+    fi
+  done
   snapshot_deployment "$backup"
   [[ -f "$SERVICE_FILE" ]] && had_unit=1
   OLD_ENABLED=0; OLD_ACTIVE=0
@@ -653,10 +709,42 @@ PY
     restore_deployment "$backup" "$had_unit"; rm -rf "$stage" "$backup"
     log "认证切换或服务健康检查失败，已恢复旧配置"; return 1
   fi
-  printf "\\n认证凭据已轮换并通过健康检查。请立即保存新凭据：\\n"
+  printf "\n以下凭据仅显示本次选中的实例，请立即保存：\n"
   cat "$stage/credentials.txt"
   rm -rf "$stage" "$backup"
-  log "服务端、独立客户端和 client-all.json 已同步更新"
+  log "选中实例的服务端、独立客户端和 client-all.json 已同步更新"
+}
+
+credentials_menu(){
+  need_root
+  while true; do
+    printf '\n========== XrayH 凭据管理 ==========\n'
+    printf '  1. 轮换全部实例\n'
+    printf '  2. 按 SOCKS 协议轮换\n'
+    printf '  3. 按 HTTP 协议轮换\n'
+    printf '  4. 按 VMess 协议轮换\n'
+    printf '  5. 指定实例序号轮换\n'
+    printf '  0. 返回主菜单\n'
+    read -r -p '请选择: ' choice || return 0
+    case "$choice" in
+      1) rotate_credentials all ;;
+      2) rotate_credentials socks ;;
+      3) rotate_credentials http ;;
+      4) rotate_credentials vmess ;;
+      5)
+        printf '\n当前实例列表：\n'
+        if [[ -f "$STATE_FILE" ]]; then
+          while IFS=$'\t' read -r index ipv6 port proto; do
+            printf '  #%s  %-6s  %s:%s  -> %s\n' "$index" "$proto" "${PUBLIC_IPV4:-公网IPv4}" "$port" "$ipv6"
+          done < "$STATE_FILE"
+        fi
+        read -r -p '输入实例序号: ' instance || return 0
+        rotate_credentials "$instance"
+        ;;
+      0) return 0 ;;
+      *) log "无效选项" ;;
+    esac
+  done
 }
 
 status(){
@@ -892,7 +980,7 @@ interactive_menu(){
     printf '  6. 查看客户端配置文件\n'
     printf '  7. 查看当前检测参数\n'
     printf '  8. 修改并保存部署参数\n'
-    printf '  9. 轮换所有协议认证凭据\n'
+    printf '  9. 凭据管理（全部 / 按协议 / 指定实例轮换）\n'
     printf ' 10. 命令行帮助\n'
     printf '  0. 退出\n'
     printf '====================================================\n'
@@ -917,7 +1005,7 @@ interactive_menu(){
           "$IPV6_PROBE_TOTAL_TIMEOUT" "$MAX_INSTANCES" "$PORT_BASE" "$PROTOCOLS"
         ;;
       8) settings_menu ;;
-      9) rotate_credentials ;;
+      9) credentials_menu ;;
       10) usage ;;
       0) return 0 ;;
       *) log "无效选项，请重新选择" ;;
@@ -932,7 +1020,7 @@ case "${1:---menu}" in
  --version|-v) echo "$VERSION" ;;
  --scan) need_root; deps; validate_protocols; [[ -n "$PUBLIC_IPV4" ]] || PUBLIC_IPV4="$(discover_public_ipv4 || true)"; is_global4 "$PUBLIC_IPV4" || die "无法自动确定公网 IPv4，请设置 PUBLIC_IPV4"; valid_port "$PORT_BASE" || die "PORT_BASE 无效"; scan ;;
  --install) install_all ;;
- --rotate-credentials) rotate_credentials ;;
+ --rotate-credentials) rotate_credentials "${2:-all}" ;;
  --status) status ;;
  *) usage; die "未知参数：$1" ;;
 esac
