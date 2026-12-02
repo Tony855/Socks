@@ -53,4 +53,6 @@ grep -Fq 'settings_menu(){' "$script"
 grep -Fq '8) settings_menu ;;' "$script"
 grep -Fq '下次安装/初始化时生效' "$script"
 ! grep -Fq 'source "$MANAGER_SETTINGS_FILE"' "$script"
-grep -Fq 'restore original values' "$script" || true
+grep -Fq 'IPV6_PROBE_TOTAL_TIMEOUT="$old_total"' "$script"
+grep -Fq 'save_manager_settings || {' "$script"
+grep -Fq 'mv -f "$tmp" "$MANAGER_SETTINGS_FILE" ||' "$script"
