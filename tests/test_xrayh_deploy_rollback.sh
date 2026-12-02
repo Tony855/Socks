@@ -276,8 +276,8 @@ if write_config_and_restart > "$tmp/egress-failure.log" 2>&1; then
   echo 'FAIL: deployment unexpectedly succeeded when IPv6 egress verification failed' >&2
   exit 1
 fi
-grep -Fxq 'old-config' "$CONFIG_FILE" || { echo 'FAIL: egress failure did not restore old config' >&2; exit 1; }
-grep -Fxq 'old-service' "$SERVICE_FILE" || { echo 'FAIL: egress failure did not restore old service' >&2; exit 1; }
+grep -Fxq 'old-config' "$CONFIG_FILE" || { echo 'FAIL: egress failure did not restore old config' >&2; cat "$tmp/egress-failure.log" >&2; cat "$CONFIG_FILE" >&2; exit 1; }
+grep -Fxq 'old-service' "$SERVICE_FILE" || { echo 'FAIL: egress failure did not restore old service' >&2; cat "$tmp/egress-failure.log" >&2; cat "$SERVICE_FILE" >&2; exit 1; }
 grep -Fq 'IPv6 代理端到端出口验证失败' "$tmp/egress-failure.log" || { echo 'FAIL: egress failure reason was not reported' >&2; exit 1; }
 echo 'PASS: IPv6 egress failure triggered rollback and restored prior deployment'
 unset FAIL_XRAY_EGRESS
