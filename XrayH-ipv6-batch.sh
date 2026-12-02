@@ -36,7 +36,7 @@ log(){ printf '[XrayH-batch] %s\n' "$*"; }
 die(){ log "错误：$*" >&2; exit 1; }
 usage(){
 cat <<'EOF'
-XrayH IPv6 Batch 2.1.0
+XrayH IPv6 Batch 2.2.0
 自动读取网卡全部可用公网 IPv6：每个 IPv6 对应一个独立入站端口。
 所有客户端连接同一公网 IPv4，使用不同端口选择不同 IPv6 出口。
 
