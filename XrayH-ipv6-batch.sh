@@ -122,13 +122,13 @@ install_xray_core(){
    rm -rf "$tmp_dir"
    die "无法从官方压缩包提取 Xray 二进制"
  fi
- chmod 0755 "$tmp_dir/xray"
+ chmod 0755 "$tmp_dir/xray" || { rm -rf "$tmp_dir"; die "无法设置 Xray 核心执行权限"; }
  staged_version="$("$tmp_dir/xray" version 2>/dev/null | head -n 1 | awk '{print $2}')"
  if [[ "$staged_version" != "26.11.9" ]]; then
    rm -rf "$tmp_dir"
    die "Xray 核心版本不匹配，期望 26.11.9，实际 ${staged_version:-unknown}"
  fi
- install -d -o root -g root -m 0755 /usr/local/bin
+ install -d -o root -g root -m 0755 /usr/local/bin || { rm -rf "$tmp_dir"; die "无法创建 /usr/local/bin"; }
  local install_tmp
  install_tmp="$(mktemp /usr/local/bin/.xray.new.XXXXXX)" || { rm -rf "$tmp_dir"; die "无法创建核心安装暂存文件"; }
  install -o root -g root -m 0755 "$tmp_dir/xray" "$install_tmp" || { rm -f "$install_tmp"; rm -rf "$tmp_dir"; die "无法写入 Xray 核心暂存文件"; }
