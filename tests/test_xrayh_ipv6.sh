@@ -104,6 +104,8 @@ INBOUND_PASS=test-pass
 EGRESS_IPV6=2001:4860:4860::8888
 check_xray_egress || fail 'valid IPv6 proxy egress was rejected'
 if MOCK_EGRESS_IP=192.0.2.1 check_xray_egress >/dev/null 2>&1; then fail 'IPv4 proxy egress was accepted'; fi
+INBOUND_PASS='p@ss:/?#'
+INBOUND_LISTEN_IPV4=8.8.8.8
 pass=$((pass+2))
 
 # NAT mode must bind the private/local interface while retaining the public endpoint as metadata.
