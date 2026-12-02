@@ -6,6 +6,7 @@ trap 'rm -rf "$tmp"' EXIT
 command -v jq >/dev/null
 source "$script"
 pass=0
+fail() { echo "FAIL: $*" >&2; exit 1; }
 # Exercise the real listener probe against a temporary loopback TCP server.
 grep -Fq 'check_xray_listener() {' "$script" || fail 'listener health-check function missing'
 INBOUND_IPV4=127.0.0.1
@@ -33,8 +34,6 @@ if check_xray_listener >/dev/null 2>&1; then fail 'listener probe accepted a clo
 unset XRAY_LISTENER_ATTEMPTS XRAY_LISTENER_TIMEOUT
 pass=$((pass+2))
 
-fail() { echo "FAIL: $*" >&2; exit 1; }
-
 INBOUND_PROTOCOL=socks
 INBOUND_IPV4=8.8.8.8
 INBOUND_PORT=21080
@@ -46,6 +45,8 @@ EGRESS_IPV6=2001:4860:4860::8888
 grep -Fq 'if ! "$XRAY_BIN" run -test -config "$temp"; then' "$script" || fail 'must validate config before replacement'
 grep -Fq 'mv -f "$temp" "$CONFIG_FILE"' "$script" || fail 'config replacement must be atomic'
 grep -Fq 'sendThrough:$ipv6' "$script" || fail 'egress must bind selected IPv6 source'
+grep -Fq 'targetStrategy:$strategy' "$script" || fail 'egress must use the outbound targetStrategy'
+! grep -Fq 'routing:{domainStrategy:' "$script" || fail 'routing domainStrategy must not contain outbound DNS policy'
 ! grep -Fq 'upstream-proxy' "$script" || fail 'upstream proxy chain must be removed'
 ! grep -Fq 'sendThrough:"0.0.0.0"' "$script" || fail 'IPv4 egress binding must not return'
 pass=$((pass+5))
@@ -84,7 +85,7 @@ for proto in socks http vmess; do
    (.outbounds[0].protocol=="freedom") and
    (.outbounds[0].tag=="direct-ipv6") and
    (.outbounds[0].sendThrough=="2001:4860:4860::8888") and
-   (.outbounds[0].sockopt.domainStrategy=="UseIPv6") and
+   ((.outbounds[0].targetStrategy=="ForceIPv6")) and
    (.routing.rules[0].outboundTag=="direct-ipv6") and
    (.routing.rules[0].inboundTag==["ipv4-in"])
  ' "$tmp/$proto.json" >/dev/null || fail "$proto architecture invariant"
