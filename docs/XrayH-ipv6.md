@@ -18,7 +18,8 @@
 - IPv4 入站支持本机公网地址直接绑定（`local`）和公网 IPv4 经上游 NAT 映射到本机地址（`nat`）；NAT 模式需要用户自行配置端口转发和云防火墙。
 - 出站：Xray freedom 直连，源地址为指定的本机全局 IPv6；通过 outbound `targetStrategy` 选择 `UseIPv6` 或 `ForceIPv6`。
 - 独立配置、systemd 服务和日志路径：`/etc/xrayH-ipv6/config.json`、`xrayH-ipv6.service`、`/var/log/xrayH-ipv6/`。
-- 写入前运行官方 Xray Core 的 `run -test`；原子替换配置并在服务重启失败时尝试回滚。
+- 写入前运行官方 Xray Core 的 `run -test`；原子替换配置并在服务、监听或 IPv6 代理出口验证失败时回滚。
+- SOCKS5/HTTP 部署后通过本地代理访问 `api64.ipify.org`，核对实际出口 IPv6 与配置的源地址；VMess 因需客户端协议栈，自动跳过此项并提示人工验证。
 
 ## 安装与使用
 
@@ -38,7 +39,7 @@ bash -n XrayH-ipv6.sh
 - VMess 当前使用 TCP，脚本未配置 TLS/WS。不要把它视为默认安全的公网传输。
 - `UseIPv6` 是 IPv6 优先策略，不等于严格 IPv6-only；需要禁止 IPv4 回退时选择 `ForceIPv6`。
 - 服务以 `nobody` 运行，因此入站端口限制为 1024–65535，不授予绑定特权端口的额外 capability。
-- Xray 配置测试仅验证配置结构。真实验证出站公网源 IP，需在部署机器上发起 IPv6 请求，例如 `curl -6 https://api64.ipify.org`；还需检查防火墙、IPv6 路由和目标站点是否支持 IPv6。
+- Xray 配置测试仅验证配置结构。SOCKS5/HTTP 会自动执行真实代理出口检测；VMess 需要使用 VMess 客户端进行端到端验证。出口检测服务不可达、IPv6 路由异常或实际出口地址与配置不一致时，部署会失败并回滚。
 
 ## CI
 
