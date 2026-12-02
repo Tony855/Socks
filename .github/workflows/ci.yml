@@ -74,6 +74,9 @@ jobs:
       - name: XrayH credential rotation and rollback tests
         shell: bash
         run: sudo bash tests/test_xrayh_credential_rotation.sh XrayH-ipv6-batch.sh
+      - name: XrayH client config regeneration and export tests
+        shell: bash
+        run: sudo bash tests/test_xrayh_client_config_manager.sh XrayH-ipv6-batch.sh
       - name: XrayH IPv6 and multi-protocol tests
         shell: bash
         run: |
