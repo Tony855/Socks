@@ -56,5 +56,8 @@ jobs:
         run: |
           test -x /tmp/xray-core
           bash tests/test_xrayh_ipv6.sh XrayH-ipv6.sh /tmp/xray-core
+      - name: XrayH real VMess client-to-server IPv6 integration test
+        shell: bash
+        run: bash tests/test_xrayh_vmess_e2e.sh /tmp/xray-core XrayH-ipv6.sh
       - name: XrayH mocked deployment rollback integration test
         run: sudo bash tests/test_xrayh_deploy_rollback.sh "$GITHUB_WORKSPACE/XrayH-ipv6.sh"
