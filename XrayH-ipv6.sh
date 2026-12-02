@@ -126,7 +126,7 @@ PY
 }
 
 check_xray_egress() {
-  local proxy_url actual
+  local proxy_url actual curl_config
   case "$INBOUND_PROTOCOL" in
     socks)
       proxy_url="socks5h://${INBOUND_LISTEN_IPV4:-$INBOUND_IPV4}:$INBOUND_PORT"
@@ -144,12 +144,32 @@ check_xray_egress() {
       ;;
   esac
   command -v curl >/dev/null 2>&1 || { die "缺少 curl，无法执行 IPv6 代理出口验证"; return 1; }
+  curl_config="$(mktemp "${TMPDIR:-/tmp}/xrayh-curl.XXXXXX")" || { die "无法创建临时 curl 凭据文件"; return 1; }
+  chmod 0600 "$curl_config" || { rm -f "$curl_config"; die "无法保护临时 curl 凭据文件"; return 1; }
+  if ! python3 - "$curl_config" "$INBOUND_USER" "$INBOUND_PASS" <<'PY'
+import sys
+path,user,password=sys.argv[1:]
+if any(c in user+password for c in "\\r\\n"):
+ print("代理凭据不能包含换行符",file=sys.stderr); sys.exit(1)
+def quote(value):
+ return '"' + value.replace("\\\\","\\\\\\\\").replace('"','\\\\"') + '"'
+with open(path,"w",encoding="utf-8") as f:
+ f.write("proxy-user = " + quote(user+":"+password) + "\\n")
+PY
+  then
+    rm -f "$curl_config"
+    die "无法安全生成临时 curl 凭据配置"
+    return 1
+  fi
   actual="$(curl --silent --show-error --fail --max-time "${XRAY_EGRESS_TIMEOUT:-15}" \
-    --proxy "$proxy_url" --proxy-user "$INBOUND_USER:$INBOUND_PASS" \
-    https://api64.ipify.org 2>/dev/null)" || {
-      die "通过代理访问 IPv6 出口检测服务失败"
-      return 1
-    }
+    --config "$curl_config" --proxy "$proxy_url" \
+    https://api64.ipify.org 2>/dev/null)"
+  local curl_status=$?
+  rm -f "$curl_config"
+  if (( curl_status != 0 )); then
+    die "通过代理访问 IPv6 出口检测服务失败"
+    return 1
+  fi
   if ! python3 - "$actual" "$EGRESS_IPV6" <<'PY'
 import ipaddress,sys
 try:
