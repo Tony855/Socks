@@ -62,6 +62,15 @@ export PATH="$tmp/bin:$PATH"
 export SYSTEMCTL_CALL_LOG="$tmp/systemctl.log"
 : > "$SYSTEMCTL_CALL_LOG"
 
+# Public plaintext ingress requires an explicit operator security acknowledgment.
+unset INBOUND_SECURITY_ACK
+if write_config_and_restart > "$tmp/security-ack.log" 2>&1; then
+  echo 'FAIL: deployment accepted public ingress without security acknowledgment' >&2
+  exit 1
+fi
+grep -Fq '公网入站未启用 TLS' "$tmp/security-ack.log" || { echo 'FAIL: missing security acknowledgment was not explained' >&2; exit 1; }
+export INBOUND_SECURITY_ACK=1
+
 # Bypass only host-specific address discovery and the real Xray binary.
 is_local_ipv4() { return 0; }
 is_local_ipv6() { return 0; }
