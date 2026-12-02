@@ -100,7 +100,7 @@ need_root(){ [[ $EUID -eq 0 ]] || die "请使用 root 运行"; }
 with_manager_lock(){
   local lock_file="$CONFIG_DIR/.manager.lock" lock_fd rc
   command -v flock >/dev/null 2>&1 || { log "缺少 flock（util-linux），拒绝执行并发配置变更"; return 1; }
-  if [[ ! -d "$CONFIG_DIR" ]]; then mkdir -p -m 0750 -- "$CONFIG_DIR" || { log "无法创建配置目录"; return 1; }; fi
+  if [[ ! -d "$CONFIG_DIR" ]]; then install -d -o root -g nogroup -m 0750 -- "$CONFIG_DIR" || { log "无法创建配置目录"; return 1; }; fi
   [[ ! -L "$CONFIG_DIR" && ! -L "$lock_file" ]] || { log "配置目录或管理锁是符号链接，拒绝操作"; return 1; }
   exec {lock_fd}> "$lock_file" || { log "无法打开管理锁文件"; return 1; }
   chmod 0600 "$lock_file" || { exec {lock_fd}>&-; log "无法保护管理锁文件权限"; return 1; }
