@@ -4,7 +4,7 @@
 set -Eeuo pipefail
 umask 077
 
-VERSION="2.0.0"
+VERSION="2.1.0"
 CONFIG_DIR="/etc/xrayH-ipv6-batch"
 CONFIG_FILE="$CONFIG_DIR/config.json"
 SERVICE_FILE="/etc/systemd/system/xrayH-ipv6-batch.service"
@@ -16,6 +16,8 @@ PUBLIC_IPV4="${PUBLIC_IPV4:-}"
 LISTEN_IPV4="${LISTEN_IPV4:-}"
 PORT_BASE="${PORT_BASE:-21080}"
 PROTOCOL="${PROTOCOL:-socks}"
+PROTOCOLS="${PROTOCOLS:-$PROTOCOL}"
+UUID="${UUID:-}"
 USERNAME="${USERNAME:-}"
 PASSWORD="${PASSWORD:-}"
 EGRESS_STRATEGY="${EGRESS_STRATEGY:-ForceIPv6}"
@@ -24,12 +26,13 @@ OLD_ENABLED=0
 OLD_ACTIVE=0
 CANDIDATES=()
 VALIDATED=()
+VALID_PROTOCOLS=()
 
 log(){ printf '[XrayH-batch] %s\n' "$*"; }
 die(){ log "错误：$*" >&2; exit 1; }
 usage(){
 cat <<'EOF'
-XrayH IPv6 Batch 2.0.0
+XrayH IPv6 Batch 2.1.0
 自动读取网卡全部可用公网 IPv6：每个 IPv6 对应一个独立入站端口。
 所有客户端连接同一公网 IPv4，使用不同端口选择不同 IPv6 出口。
 
@@ -40,8 +43,10 @@ XrayH IPv6 Batch 2.0.0
   PUBLIC_IPV4       客户端连接的公网 IPv4（自动探测失败时必填）
   LISTEN_IPV4       本机绑定 IPv4；NAT 环境可设为本机私网 IPv4
   PORT_BASE         起始端口，默认 21080，后续 IPv6 递增
-  PROTOCOL          socks 或 http，默认 socks
-  USERNAME/PASSWORD 代理账号密码（不提供则自动生成）
+  PROTOCOL          兼容旧配置：单协议 socks/http/vmess，默认 socks
+  PROTOCOLS         多协议列表，逗号分隔：socks,http,vmess
+  USERNAME/PASSWORD SOCKS/HTTP 账号密码（不提供则自动生成）
+  UUID              VMess 用户 UUID（不提供则自动生成）
   EGRESS_STRATEGY   ForceIPv6（默认）或 UseIPv6
   MAX_INSTANCES     最大实例数，默认 256
   XRAY_BIN          Xray 二进制绝对路径
@@ -64,6 +69,20 @@ resolve_xray(){
    [[ -n "$XRAY_BIN" ]] || [[ ! -x /usr/local/bin/xray ]] || XRAY_BIN=/usr/local/bin/xray
  fi
  [[ "$XRAY_BIN" == /* && -x "$XRAY_BIN" ]] || die "找不到可执行 Xray，请设置 XRAY_BIN"
+}
+validate_protocols(){
+ local item existing
+ VALID_PROTOCOLS=()
+ IFS=',' read -r -a requested_protocols <<< "$PROTOCOLS"
+ (("${#requested_protocols[@]}" > 0)) || die "PROTOCOLS 不能为空"
+ for item in "${requested_protocols[@]}"; do
+   item="${item//[[:space:]]/}"
+   [[ -n "$item" ]] || die "PROTOCOLS 包含空协议项"
+   case "$item" in socks|http|vmess) ;; *) die "不支持的协议：$item（仅支持 socks,http,vmess）" ;; esac
+   for existing in "${VALID_PROTOCOLS[@]}"; do [[ "$existing" == "$item" ]] && die "PROTOCOLS 不应重复：$item"; done
+   VALID_PROTOCOLS+=("$item")
+ done
+ PROTOCOL="${VALID_PROTOCOLS[0]}"
 }
 valid_port(){
  [[ "$1" =~ ^[0-9]{1,5}$ ]] && ((10#$1 >= 1024 && 10#$1 <= 65535))
@@ -115,65 +134,103 @@ validate_egress_pool(){
    (( ${#VALIDATED[@]} < MAX_INSTANCES )) || { log "达到 MAX_INSTANCES=$MAX_INSTANCES 上限"; break; }
  done
  (( ${#VALIDATED[@]} > 0 )) || die "没有通过路由及真实公网出口验证的 IPv6 地址"
- (( 10#$PORT_BASE + ${#VALIDATED[@]} - 1 <= 65535 )) || die "IPv6 数量超出 TCP 端口范围"
+ (( 10#$PORT_BASE + ${#VALIDATED[@]} * ${#VALID_PROTOCOLS[@]} - 1 <= 65535 )) || die "IPv6 与协议组合数量超出 TCP 端口范围"
 }
 scan(){
  discover_ipv6
  log "网卡发现公网 IPv6：${#CANDIDATES[@]} 个"
  validate_egress_pool
- printf '\n%-5s %-40s %-8s %s\n' "序号" "IPv6 出口" "端口" "客户端入口"
+ printf '\n%-5s %-40s %-8s %-8s %s\n' "序号" "IPv6 出口" "协议" "端口" "客户端入口"
  local i=0 addr port
  for addr in "${VALIDATED[@]}"; do
-   port=$((10#$PORT_BASE+i))
-   printf '%-5s %-40s %-8s %s:%s\n' "$((i+1))" "$addr" "$port" "$PUBLIC_IPV4" "$port"
-   ((i+=1))
+    local proto_index=0 proto
+    for proto in "${VALID_PROTOCOLS[@]}"; do
+      port=$((10#$PORT_BASE+i* ${#VALID_PROTOCOLS[@]} + proto_index))
+      printf '%-5s %-40s %-8s %-8s %s:%s\n' $((i* ${#VALID_PROTOCOLS[@]}+proto_index+1)) "$addr" "$proto" "$port" "$PUBLIC_IPV4" "$port"
+      ((proto_index+=1))
+    done
+    ((i+=1))
  done
 }
 generate_config(){
- python3 - "$CONFIG_FILE" "$LISTEN_IPV4" "$PORT_BASE" "$PROTOCOL" "$USERNAME" "$PASSWORD" "$EGRESS_STRATEGY" "$LOG_DIR" "${VALIDATED[@]}" <<'PY'
+ (("${#VALID_PROTOCOLS[@]}" > 0)) || validate_protocols
+ python3 - "$CONFIG_FILE" "$LISTEN_IPV4" "$PORT_BASE" "$(IFS=,; printf '%s' "${VALID_PROTOCOLS[*]}")" "$USERNAME" "$PASSWORD" "$UUID" "$EGRESS_STRATEGY" "$LOG_DIR" "${VALIDATED[@]}" <<'PY'
 import json,sys
-path,listen,base,proto,user,password,strategy,log_dir,*addresses=sys.argv[1:]
-base=int(base)
-inbounds=[]; outbounds=[]; rules=[]; state=[]
-for i,addr in enumerate(addresses):
-    port=base+i
-    tag=f"ipv4-in-{i+1}"
-    out=f"ipv6-out-{i+1}"
-    settings=({"auth":"password","accounts":[{"user":user,"pass":password}],"udp":False}
-              if proto=="socks" else {"accounts":[{"user":user,"pass":password}]})
-    inbounds.append({"listen":listen,"port":port,"protocol":proto,"tag":tag,"settings":settings})
+path,listen,base,protocols,user,password,vmess_uuid,strategy,log_dir,*addresses=sys.argv[1:]
+base=int(base); protocols=protocols.split(',')
+inbounds=[]; outbounds=[]; rules=[]; state=[]; index=0
+for addr in addresses:
+  for proto in protocols:
+    index+=1; port=base+index-1
+    tag=f"ipv4-in-{index}"; out=f"ipv6-out-{index}"
+    if proto=='socks':
+      settings={"auth":"password","accounts":[{"user":user,"pass":password}],"udp":False}; stream={}
+    elif proto=='http':
+      settings={"accounts":[{"user":user,"pass":password}]}; stream={}
+    elif proto=='vmess':
+      settings={"clients":[{"id":vmess_uuid,"alterId":0}]}; stream={"network":"tcp"}
+    else: raise SystemExit(f"unsupported protocol: {proto}")
+    inbound={"listen":listen,"port":port,"protocol":proto,"tag":tag,"settings":settings}
+    if stream: inbound["streamSettings"]=stream
+    inbounds.append(inbound)
     outbounds.append({"protocol":"freedom","tag":out,"sendThrough":addr,
                       "streamSettings":{"sockopt":{"domainStrategy":strategy}}})
     rules.append({"type":"field","inboundTag":[tag],"outboundTag":out})
-    state.append({"index":i+1,"ipv6":addr,"port":port,"inbound_tag":tag,"outbound_tag":out})
+    state.append({"index":index,"ipv6":addr,"port":port,"protocol":proto})
 config={"log":{"loglevel":"warning","access":f"{log_dir}/access.log",
                "error":f"{log_dir}/error.log"},
         "inbounds":inbounds,"outbounds":outbounds,"routing":{"rules":rules}}
 with open(path,"w",encoding="utf-8") as f: json.dump(config,f,ensure_ascii=False,indent=2)
 with open(path+".instances","w",encoding="utf-8") as f:
-    for x in state: f.write(f'{x["index"]}\t{x["ipv6"]}\t{x["port"]}\n')
+    for x in state: f.write(f'{x["index"]}\t{x["ipv6"]}\t{x["port"]}\t{x["protocol"]}\n')
 PY
 }
 generate_client_configs(){
+ (("${#VALID_PROTOCOLS[@]}" > 0)) || validate_protocols
  local output_dir="$1"
- python3 - "$output_dir" "$PUBLIC_IPV4" "$PORT_BASE" "$PROTOCOL" "$USERNAME" "$PASSWORD" "${#VALIDATED[@]}" <<'PY'
+ python3 - "$output_dir" "$PUBLIC_IPV4" "$PORT_BASE" "$(IFS=,; printf '%s' "${VALID_PROTOCOLS[*]}")" "$USERNAME" "$PASSWORD" "$UUID" "${#VALIDATED[@]}" <<'PY'
 import json,os,sys
-out_dir,server,base,proto,user,password,count=sys.argv[1:]
+out_dir,server,base,protocols,user,password,vmess_uuid,count=sys.argv[1:]
+base=int(base); protocols=protocols.split(','); count=int(count)
 os.makedirs(out_dir,mode=0o700,exist_ok=True)
-for i in range(int(count)):
-    port=int(base)+i
-    cfg={"log":{"loglevel":"warning"},"inbounds":[{"listen":"127.0.0.1","port":1080,"protocol":"socks","settings":{"auth":"noauth","udp":True},"tag":"local-socks"}],"outbounds":[{"protocol":proto,"tag":"proxy-out","settings":{"servers":[{"address":server,"port":port,"users":[{"user":user,"pass":password}]}]}},{"protocol":"freedom","tag":"direct"}],"routing":{"rules":[{"type":"field","inboundTag":["local-socks"],"outboundTag":"proxy-out"}]}}
-    path=os.path.join(out_dir,"client-%03d.json"%(i+1))
-    with open(path,"w",encoding="utf-8") as f: json.dump(cfg,f,ensure_ascii=False,indent=2)
+def make_outbound(proto,port,index):
+    tag=f"proxy-out-{index}"
+    if proto in ('socks','http'):
+        return {"protocol":proto,"tag":tag,"settings":{"servers":[
+            {"address":server,"port":port,"users":[{"user":user,"pass":password}]}]}}
+    if proto=='vmess':
+        return {"protocol":"vmess","tag":tag,"settings":{"vnext":[
+            {"address":server,"port":port,"users":[{"id":vmess_uuid,"alterId":0,"security":"auto"}]}]},
+            "streamSettings":{"network":"tcp"}}
+    raise ValueError(proto)
+all_inbounds=[]; all_outbounds=[]; all_rules=[]; index=0
+for addr_index in range(count):
+  for proto in protocols:
+    index+=1; port=base+index-1; local_port=10799+index
+    tag=f"proxy-out-{index}"; inbound_tag=f"local-socks-{index}"
+    client={"log":{"loglevel":"warning"},
+      "inbounds":[{"listen":"127.0.0.1","port":local_port,"protocol":"socks",
+        "settings":{"auth":"noauth","udp":True},"tag":inbound_tag}],
+      "outbounds":[make_outbound(proto,port,index),{"protocol":"freedom","tag":"direct"}],
+      "routing":{"rules":[{"type":"field","inboundTag":[inbound_tag],"outboundTag":tag}]}}
+    path=os.path.join(out_dir,"client-%03d.json"%index)
+    with open(path,"w",encoding="utf-8") as f: json.dump(client,f,ensure_ascii=False,indent=2)
     os.chmod(path,0o600)
+    all_inbounds.extend(client["inbounds"]); all_outbounds.append(client["outbounds"][0])
+    all_rules.extend(client["routing"]["rules"])
+combined={"log":{"loglevel":"warning"},"inbounds":all_inbounds,
+          "outbounds":all_outbounds+[{"protocol":"freedom","tag":"direct"}],
+          "routing":{"rules":all_rules}}
+combined_path=os.path.join(out_dir,"client-all.json")
+with open(combined_path,"w",encoding="utf-8") as f: json.dump(combined,f,ensure_ascii=False,indent=2)
+os.chmod(combined_path,0o600)
 PY
 }
-
 preflight_install(){
  need_root
  deps
  resolve_xray
- [[ "$PROTOCOL" == socks || "$PROTOCOL" == http ]] || die "PROTOCOL 只支持 socks/http"
+validate_protocols
  valid_port "$PORT_BASE" || die "PORT_BASE 必须在 1024-65535"
  [[ "$EGRESS_STRATEGY" == ForceIPv6 || "$EGRESS_STRATEGY" == UseIPv6 ]] || die "EGRESS_STRATEGY 无效"
  [[ "$MAX_INSTANCES" =~ ^[1-9][0-9]*$ ]] || die "MAX_INSTANCES 必须为正整数"
@@ -185,13 +242,14 @@ preflight_install(){
  [[ -n "$LISTEN_IPV4" ]] || die "无法确定本机 IPv4；NAT 环境请设置 LISTEN_IPV4"
  ip -o -4 addr show | awk '{split($4,a,"/");print a[1]}' | grep -Fxq "$LISTEN_IPV4" || die "LISTEN_IPV4 不是本机地址"
  [[ -n "$USERNAME" ]] || USERNAME="xrayh$(python3 -c 'import secrets;print(secrets.token_hex(4))')"
- [[ -n "$PASSWORD" ]] || PASSWORD="$(python3 -c 'import secrets;print(secrets.token_urlsafe(24))')"
+[[ -n "$PASSWORD" ]] || PASSWORD="$(python3 -c 'import secrets;print(secrets.token_urlsafe(24))')"
+ [[ -n "$UUID" ]] || UUID="$(python3 -c 'import uuid;print(uuid.uuid4())')"
 }
 discover_pool(){
  discover_ipv6
  log "开始验证每个 IPv6 的独立出口"
  validate_egress_pool
- (( 10#$PORT_BASE + ${#VALIDATED[@]} - 1 <= 65535 )) || die "IPv6 数量超出 TCP 端口范围"
+ (( 10#$PORT_BASE + ${#VALIDATED[@]} * ${#VALID_PROTOCOLS[@]} - 1 <= 65535 )) || die "IPv6 与协议组合数量超出 TCP 端口范围"
 }
 snapshot_deployment(){
  local backup_dir="$1"
@@ -259,13 +317,16 @@ UNIT
  "$XRAY_BIN" run -test -config "$CONFIG_DIR/config.json" || return 1
 }
 show_plan(){
-  local i=0 addr port
-  printf '\n部署计划：\n'
-  printf '公网 IPv4：%s\n协议：%s\n实例数量：%s\n客户端配置目录：%s\n' "$PUBLIC_IPV4" "$PROTOCOL" "${#VALIDATED[@]}" "$CLIENT_CONFIG_DIR"
-  printf '%-5s %-40s %-8s %s\n' "序号" "IPv6 出口" "端口" "客户端入口"
+  local i=0 addr port proto proto_index
+  printf '公网 IPv4：%s\n协议：%s\n实例数量：%s\n客户端配置目录：%s\n整合客户端配置：%s/client-all.json\n' "$PUBLIC_IPV4" "$(IFS=,; printf '%s' "${VALID_PROTOCOLS[*]}")" "$((${#VALIDATED[@]} * ${#VALID_PROTOCOLS[@]}))" "$CLIENT_CONFIG_DIR" "$CLIENT_CONFIG_DIR"
+  printf '%-5s %-40s %-8s %-8s %s\n' "序号" "IPv6 出口" "协议" "端口" "客户端入口"
   for addr in "${VALIDATED[@]}"; do
-    port=$((10#$PORT_BASE+i))
-    printf '%-5s %-40s %-8s %s:%s\n' "$((i+1))" "$addr" "$port" "$PUBLIC_IPV4" "$port"
+    proto_index=0
+    for proto in "${VALID_PROTOCOLS[@]}"; do
+      port=$((10#$PORT_BASE+i* ${#VALID_PROTOCOLS[@]} + proto_index))
+      printf '%-5s %-40s %-8s %-8s %s:%s\n' "$((i* ${#VALID_PROTOCOLS[@]}+proto_index+1))" "$addr" "$proto" "$port" "$PUBLIC_IPV4" "$port"
+      ((proto_index+=1))
+    done
     ((i+=1))
   done
 }
@@ -275,7 +336,7 @@ install_all(){
  deps
  resolve_xray
  preflight_install
- log "安全提示：入站使用账号密码认证，但 SOCKS/HTTP 流量不含 TLS；建议在主机防火墙和云安全组限制可信客户端来源 IP。安装器不会修改现有防火墙规则。"
+ log "安全提示：SOCKS/HTTP 入站使用账号密码认证，VMess 使用 UUID 认证；这些认证均不提供传输加密，建议在主机防火墙和云安全组限制可信客户端来源 IP。安装器不会修改现有防火墙规则。"
  discover_pool
  log "生成部署计划"
  show_plan
@@ -287,31 +348,37 @@ install_all(){
  local stage_dir backup_dir oldunit="$SERVICE_FILE" had_unit=0
  stage_dir="$(mktemp -d "$CONFIG_DIR/.stage.XXXXXX")"
  backup_dir="$(mktemp -d "$CONFIG_DIR/.backup.XXXXXX")"
+ SNAPSHOT_READY=0
  trap 'rc=$?; if (( rc != 0 && SNAPSHOT_READY == 1 )); then restore_deployment "$backup_dir" "$had_unit"; fi; rm -rf "$stage_dir" "$backup_dir"; exit "$rc"' EXIT
  CONFIG_FILE="$stage_dir/config.json"
  generate_config
  generate_client_configs "$stage_dir/clients"
- "$XRAY_BIN" run -test -config "$CONFIG_FILE" || die "Xray 配置校验失败；现有服务未变更"
+ "$XRAY_BIN" run -test -config "$CONFIG_FILE" || die "Xray 服务端配置校验失败；现有服务未变更"
+ # Validate the combined client configuration with the same Xray core before activation.
+ "$XRAY_BIN" run -test -config "$stage_dir/clients/client-all.json" || die "Xray 整合客户端配置校验失败；现有服务未变更"
  snapshot_deployment "$backup_dir"
  SNAPSHOT_READY=1
  [[ -f "$oldunit" ]] && had_unit=1
  systemctl is-enabled --quiet xrayH-ipv6-batch.service && OLD_ENABLED=1 || true
  systemctl is-active --quiet xrayH-ipv6-batch.service && OLD_ACTIVE=1 || true
- activate_deployment "$stage_dir" || die "部署或健康检查失败；正在回滚配置、状态文件和 systemd unit"
+ activate_deployment "$stage_dir" || die "部署或健康检查失败；正在回滚配置、客户端文件、状态文件和 systemd unit"
  trap - EXIT
  rm -rf "$stage_dir" "$backup_dir"
  CONFIG_FILE="$CONFIG_DIR/config.json"
- local i=0 addr port
+ local i=0 addr port proto
  printf '\n部署完成：\n'
- printf '公网 IPv4 入口：%s\n协议：%s\n账号：%s\n密码：%s\n客户端配置目录：%s\n' "$PUBLIC_IPV4" "$PROTOCOL" "$USERNAME" "$PASSWORD" "$CLIENT_CONFIG_DIR"
- printf '%-5s %-40s %-8s %s\n' "序号" "IPv6 出口" "端口" "代理入口"
- while IFS=$'\t' read -r i addr port; do printf '%-5s %-40s %-8s %s:%s  客户端配置：%s/client-%03d.json\n' "$i" "$addr" "$port" "$PUBLIC_IPV4" "$port" "$CLIENT_CONFIG_DIR" "$i"; done < "$STATE_FILE"
+ printf '公网 IPv4 入口：%s\n协议：%s\nSOCKS/HTTP 账号：%s\nSOCKS/HTTP 密码：%s\nVMess UUID：%s\n客户端配置目录：%s\n整合客户端配置：%s/client-all.json\n' "$PUBLIC_IPV4" "$(IFS=,; printf '%s' "${VALID_PROTOCOLS[*]}")" "$USERNAME" "$PASSWORD" "$UUID" "$CLIENT_CONFIG_DIR" "$CLIENT_CONFIG_DIR"
+ printf '%-5s %-40s %-8s %-8s %s\n' "序号" "IPv6 出口" "协议" "端口" "代理入口"
+ while IFS=$'\t' read -r i addr port proto; do
+   printf '%-5s %-40s %-8s %-8s %s:%s  客户端配置：%s/client-%03d.json\n' "$i" "$addr" "$proto" "$port" "$PUBLIC_IPV4" "$port" "$CLIENT_CONFIG_DIR" "$i"
+ done < "$STATE_FILE"
  log "部署及服务健康检查通过；已启用开机启动"
 }
 status(){
  if [[ -f "$STATE_FILE" ]]; then
    printf 'IPv4 入口配置及 IPv6 分配：\n'
-   while IFS=$'\t' read -r i addr port; do printf '%s  %s  port=%s\n' "$i" "$addr" "$port"; done < "$STATE_FILE"
+   while IFS=$'\t' read -r i addr port proto; do printf '%s  %s  protocol=%s  port=%s\n' "$i" "$addr" "$proto" "$port"; done < "$STATE_FILE"
+   [[ ! -f "$CLIENT_CONFIG_DIR/client-all.json" ]] || printf '整合客户端配置：%s/client-all.json\n' "$CLIENT_CONFIG_DIR"
  else log "尚无部署状态文件"; fi
  systemctl --no-pager --full status xrayH-ipv6-batch.service 2>&1 | sed -n '1,18p' || true
 }
@@ -319,7 +386,7 @@ if [[ "${XRAYH_BATCH_LIBRARY_ONLY:-0}" != 1 ]]; then
 case "${1:---install}" in
  --help|-h) usage ;;
  --version|-v) echo "$VERSION" ;;
- --scan) need_root; deps; [[ -n "$PUBLIC_IPV4" ]] || PUBLIC_IPV4="$(discover_public_ipv4 || true)"; is_global4 "$PUBLIC_IPV4" || die "无法自动确定公网 IPv4，请设置 PUBLIC_IPV4"; valid_port "$PORT_BASE" || die "PORT_BASE 无效"; scan ;;
+ --scan) need_root; deps; validate_protocols; [[ -n "$PUBLIC_IPV4" ]] || PUBLIC_IPV4="$(discover_public_ipv4 || true)"; is_global4 "$PUBLIC_IPV4" || die "无法自动确定公网 IPv4，请设置 PUBLIC_IPV4"; valid_port "$PORT_BASE" || die "PORT_BASE 无效"; scan ;;
  --install) install_all ;;
  --status) status ;;
  *) usage; die "未知参数：$1" ;;

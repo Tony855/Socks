@@ -58,6 +58,9 @@ jobs:
           chmod 0755 /tmp/xray-core
           test "$(/tmp/xray-core version | head -n 1 | awk '{print $2}')" = "26.11.9"
           echo "XRAY_BIN=/tmp/xray-core" >> "$GITHUB_ENV"
+      - name: XrayH IPv6 batch multi-protocol and bundled client tests
+        shell: bash
+        run: bash tests/test_xrayh_ipv6_batch_multi_protocol.sh XrayH-ipv6-batch.sh
       - name: XrayH IPv6 batch generated config validation
         shell: bash
         run: bash tests/test_xrayh_ipv6_batch_config.sh XrayH-ipv6-batch.sh

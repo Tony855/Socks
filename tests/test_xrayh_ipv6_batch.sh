@@ -3,7 +3,7 @@ set -Eeuo pipefail
 script="${1:-XrayH-ipv6-batch.sh}"
 
 bash -n "$script"
-[[ "$(bash "$script" --version)" == "2.0.0" ]]
+[[ "$(bash "$script" --version)" == "2.1.0" ]]
 bash "$script" --help | grep -Fq -- '--scan'
 bash "$script" --help | grep -Fq -- '--install'
 
@@ -16,6 +16,9 @@ grep -Fq 'show_plan' "$script"
 grep -Fq 'generate_client_configs(){' "$script"
 grep -Fq 'CLIENT_CONFIG_DIR="$CONFIG_DIR/clients"' "$script"
 grep -Fq 'client-%03d.json' "$script"
+grep -Fq 'client-all.json' "$script"
+grep -Fq 'PROTOCOLS' "$script"
+grep -Fq 'vmess' "$script"
 grep -Fq '客户端配置目录：%s' "$script"
 grep -Fq 'snapshot_deployment(){' "$script"
 grep -Fq 'restore_deployment(){' "$script"
