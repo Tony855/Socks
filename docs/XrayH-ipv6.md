@@ -10,12 +10,12 @@
 → `freedom` 直连出站，`sendThrough` 指定本机公网 IPv6 地址
 → 目标网站；响应沿连接返回客户端。
 
-**IPv4 只作为客户端入口，出站明确绑定 IPv6 源地址；不存在上游代理或 IPv4 上游地址。** 脚本要求 IPv4 和 IPv6 都是本机网卡上已配置的公网地址。目标网站必须有可用 IPv6 地址；DNS 策略设为 `UseIPv6`，不会为 IPv4-only 目标自动回退到 IPv4。
+**IPv4 只作为客户端入口，出站明确绑定 IPv6 源地址；不存在上游代理或 IPv4 上游地址。** 脚本要求 IPv4 和 IPv6 都是本机网卡上已配置的公网地址。目标网站必须有可用 IPv6 地址；DNS 目标地址策略由 outbound 的 `targetStrategy` 控制：`UseIPv6` 优先 IPv6，`ForceIPv6` 强制使用 IPv6，IPv4-only 目标在强制模式下无法连接。默认采用 `ForceIPv6`。
 
 ## 支持
 
 - 本地 IPv4 入站：SOCKS5、HTTP、VMess（VMess 使用 TCP）。
-- 出站：Xray freedom 直连，源地址为指定的本机全局 IPv6。
+- 出站：Xray freedom 直连，源地址为指定的本机全局 IPv6；通过 outbound `targetStrategy` 选择 `UseIPv6` 或 `ForceIPv6`。
 - 独立配置、systemd 服务和日志路径：`/etc/xrayH-ipv6/config.json`、`xrayH-ipv6.service`、`/var/log/xrayH-ipv6/`。
 - 写入前运行官方 Xray Core 的 `run -test`；原子替换配置并在服务重启失败时尝试回滚。
 
@@ -35,7 +35,7 @@ bash -n XrayH-ipv6.sh
 
 - SOCKS5/HTTP 入站本身不加密；认证不等于加密。公网使用时请配置防火墙来源限制，或选择有 TLS/安全传输的接入方式。
 - VMess 当前使用 TCP，脚本未配置 TLS/WS。不要把它视为默认安全的公网传输。
-- 目标网站若仅有 IPv4 地址，`UseIPv6` 将无法建立连接；这是避免意外 IPv4 出站的预期行为。
+- `UseIPv6` 是 IPv6 优先策略，不等于严格 IPv6-only；需要禁止 IPv4 回退时选择 `ForceIPv6`。
 - Xray 配置测试仅验证配置结构。真实验证出站公网源 IP，需在部署机器上发起 IPv6 请求，例如 `curl -6 https://api64.ipify.org`；还需检查防火墙、IPv6 路由和目标站点是否支持 IPv6。
 
 ## CI
