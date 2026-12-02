@@ -153,39 +153,50 @@ with open(path+".instances","w",encoding="utf-8") as f:
     for x in state: f.write(f'{x["index"]}\t{x["ipv6"]}\t{x["port"]}\n')
 PY
 }
-install_all(){
- need_root; deps; resolve_xray
- [[ "$SECURITY_ACK" == 1 ]] || die "公网代理没有 TLS。先配置主机及云防火墙来源 IP 白名单，再设置 INBOUND_SECURITY_ACK=1"
+preflight_install(){
+ need_root
+ deps
+ resolve_xray
+ [[ "$SECURITY_ACK" == 1 ]] || die "安全确认未通过：先在主机防火墙及云安全组配置可信客户端来源 IP 白名单，再设置 INBOUND_SECURITY_ACK=1"
  [[ "$PROTOCOL" == socks || "$PROTOCOL" == http ]] || die "PROTOCOL 只支持 socks/http"
  valid_port "$PORT_BASE" || die "PORT_BASE 必须在 1024-65535"
  [[ "$EGRESS_STRATEGY" == ForceIPv6 || "$EGRESS_STRATEGY" == UseIPv6 ]] || die "EGRESS_STRATEGY 无效"
  [[ "$MAX_INSTANCES" =~ ^[1-9][0-9]*$ ]] || die "MAX_INSTANCES 必须为正整数"
  if [[ -z "$PUBLIC_IPV4" ]]; then PUBLIC_IPV4="$(discover_public_ipv4 || true)"; fi
- is_global4 "$PUBLIC_IPV4" || die "无法自动确定公网 IPv4；请设置 PUBLIC_IPV4"
+ is_global4 "$PUBLIC_IPV4" || die "无法确定公网 IPv4；请设置 PUBLIC_IPV4"
  if [[ -z "$LISTEN_IPV4" ]]; then
    LISTEN_IPV4="$(ip -o -4 addr show scope global | awk 'NR==1{split($4,a,"/");print a[1]}')"
  fi
- [[ -n "$LISTEN_IPV4" ]] || die "无法确定本机 IPv4 监听地址；NAT 环境请设置 LISTEN_IPV4"
- ip -o -4 addr show | awk '{split($4,a,"/");print a[1]}' | grep -Fxq "$LISTEN_IPV4" || die "LISTEN_IPV4 必须是本机网卡地址"
- if [[ -z "$USERNAME" ]]; then USERNAME="xrayh$(openssl rand -hex 3 2>/dev/null || date +%s)"; fi
- if [[ -z "$PASSWORD" ]]; then PASSWORD="$(python3 -c 'import secrets;print(secrets.token_urlsafe(24))')"; fi
+ [[ -n "$LISTEN_IPV4" ]] || die "无法确定本机 IPv4；NAT 环境请设置 LISTEN_IPV4"
+ ip -o -4 addr show | awk '{split($4,a,"/");print a[1]}' | grep -Fxq "$LISTEN_IPV4" || die "LISTEN_IPV4 不是本机地址"
+ [[ -n "$USERNAME" ]] || USERNAME="xrayh$(python3 -c 'import secrets;print(secrets.token_hex(4))')"
+ [[ -n "$PASSWORD" ]] || PASSWORD="$(python3 -c 'import secrets;print(secrets.token_urlsafe(24))')"
+}
+discover_pool(){
  discover_ipv6
- log "发现公网 IPv6：${#CANDIDATES[@]} 个"
+ log "开始验证每个 IPv6 的独立出口"
  validate_egress_pool
- (( 10#$PORT_BASE + ${#VALIDATED[@]} - 1 <= 65535 )) || die "IPv6 数量超出 TCP 端口范围"
- install -d -o root -g root -m 0750 "$CONFIG_DIR"
- install -d -o nobody -g nogroup -m 0750 "$LOG_DIR"
- touch "$LOG_DIR/access.log" "$LOG_DIR/error.log"
- chown nobody:nogroup "$LOG_DIR"/*.log; chmod 0640 "$LOG_DIR"/*.log
- local tmp oldcfg="" oldunit="" had_unit=0
- tmp="$(mktemp "$CONFIG_DIR/.config.XXXXXX")"
- CONFIG_FILE="$tmp"
- generate_config
- "$XRAY_BIN" run -test -config "$tmp" || { rm -f "$tmp" "$tmp.instances"; die "Xray 配置校验失败"; }
- if [[ -f "$CONFIG_DIR/config.json" ]]; then oldcfg="$CONFIG_DIR/config.json.bak.$(date +%s)"; cp -a "$CONFIG_DIR/config.json" "$oldcfg"; fi
- if [[ -f "$SERVICE_FILE" ]]; then oldunit="$(mktemp "$CONFIG_DIR/.unit.XXXXXX")"; cp -a "$SERVICE_FILE" "$oldunit"; had_unit=1; fi
- mv -f "$tmp" "$CONFIG_DIR/config.json"
- mv -f "$tmp.instances" "$STATE_FILE"
+ (( 10#$PORT_BASE + \${#VALIDATED[@]} - 1 <= 65535 )) || die "IPv6 数量超出 TCP 端口范围"
+}
+snapshot_deployment(){
+ local backup_dir="$1"
+ [[ -f "$CONFIG_DIR/config.json" ]] && cp -a "$CONFIG_DIR/config.json" "$backup_dir/config.json"
+ [[ -f "$STATE_FILE" ]] && cp -a "$STATE_FILE" "$backup_dir/instances.tsv"
+ [[ -f "$SERVICE_FILE" ]] && cp -a "$SERVICE_FILE" "$backup_dir/service"
+}
+restore_deployment(){
+ local backup_dir="$1" had_unit="$2"
+ systemctl stop xrayH-ipv6-batch.service >/dev/null 2>&1 || true
+ if [[ -f "$backup_dir/config.json" ]]; then cp -a "$backup_dir/config.json" "$CONFIG_DIR/config.json"; else rm -f "$CONFIG_DIR/config.json"; fi
+ if [[ -f "$backup_dir/instances.tsv" ]]; then cp -a "$backup_dir/instances.tsv" "$STATE_FILE"; else rm -f "$STATE_FILE"; fi
+ if [[ -f "$backup_dir/service" ]]; then cp -a "$backup_dir/service" "$SERVICE_FILE"; else rm -f "$SERVICE_FILE"; fi
+ systemctl daemon-reload || true
+ if (( had_unit )); then systemctl restart xrayH-ipv6-batch.service || true; else systemctl disable xrayH-ipv6-batch.service >/dev/null 2>&1 || true; fi
+}
+activate_deployment(){
+ local stage_dir="$1"
+ install -o root -g root -m 0640 "$stage_dir/config.json" "$CONFIG_DIR/config.json"
+ install -o root -g root -m 0600 "$stage_dir/config.json.instances" "$STATE_FILE"
  cat > "$SERVICE_FILE" <<UNIT
 [Unit]
 Description=XrayH IPv4 ingress to automatic IPv6 pool
@@ -208,23 +219,44 @@ ReadWritePaths=$LOG_DIR
 WantedBy=multi-user.target
 UNIT
  chmod 0644 "$SERVICE_FILE"
- if ! systemctl daemon-reload || ! systemctl enable xrayH-ipv6-batch.service || ! systemctl restart xrayH-ipv6-batch.service; then
-   log "部署失败，开始回滚"
-   systemctl stop xrayH-ipv6-batch.service || true
-   if [[ -n "$oldcfg" ]]; then cp -a "$oldcfg" "$CONFIG_DIR/config.json"; else rm -f "$CONFIG_DIR/config.json"; fi
-   if (( had_unit )); then cp -a "$oldunit" "$SERVICE_FILE"; else rm -f "$SERVICE_FILE"; systemctl disable xrayH-ipv6-batch.service >/dev/null 2>&1 || true; fi
-   systemctl daemon-reload || true
-   (( had_unit )) && systemctl restart xrayH-ipv6-batch.service || true
-   die "systemd 部署失败；已尝试恢复旧配置"
- fi
- systemctl is-active --quiet xrayH-ipv6-batch.service || die "服务未进入 active 状态"
+ systemctl daemon-reload
+ systemctl enable xrayH-ipv6-batch.service
+ systemctl restart xrayH-ipv6-batch.service
+ systemctl is-active --quiet xrayH-ipv6-batch.service
+ "$XRAY_BIN" run -test -config "$CONFIG_DIR/config.json"
+}
+install_all(){
+ need_root
+ deps
+ resolve_xray
+ preflight_install
+ discover_pool
+ log "生成部署计划"
+ show_plan
+ install -d -o root -g root -m 0750 "$CONFIG_DIR"
+ install -d -o nobody -g nogroup -m 0750 "$LOG_DIR"
+ touch "$LOG_DIR/access.log" "$LOG_DIR/error.log"
+ chown nobody:nogroup "$LOG_DIR"/*.log
+ chmod 0640 "$LOG_DIR"/*.log
+ local stage_dir backup_dir oldunit="$SERVICE_FILE" had_unit=0
+ stage_dir="$(mktemp -d "$CONFIG_DIR/.stage.XXXXXX")"
+ backup_dir="$(mktemp -d "$CONFIG_DIR/.backup.XXXXXX")"
+ trap 'rc=$?; if (( rc != 0 )); then restore_deployment "$backup_dir" "$had_unit"; fi; rm -rf "$stage_dir" "$backup_dir"; exit "$rc"' EXIT
+ CONFIG_FILE="$stage_dir/config.json"
+ generate_config
+ "$XRAY_BIN" run -test -config "$CONFIG_FILE" || die "Xray 配置校验失败；现有服务未变更"
+ snapshot_deployment "$backup_dir"
+ [[ -f "$oldunit" ]] && had_unit=1
+ activate_deployment "$stage_dir" || die "部署或健康检查失败；正在回滚配置、状态文件和 systemd unit"
+ trap - EXIT
+ rm -rf "$stage_dir" "$backup_dir"
+ CONFIG_FILE="$CONFIG_DIR/config.json"
  local i=0 addr port
  printf '\n部署完成：\n'
  printf '公网 IPv4 入口：%s\n协议：%s\n账号：%s\n密码：%s\n' "$PUBLIC_IPV4" "$PROTOCOL" "$USERNAME" "$PASSWORD"
  printf '%-5s %-40s %-8s %s\n' "序号" "IPv6 出口" "端口" "代理入口"
  while IFS=$'\t' read -r i addr port; do printf '%-5s %-40s %-8s %s:%s\n' "$i" "$addr" "$port" "$PUBLIC_IPV4" "$port"; done < "$STATE_FILE"
- log "已启用开机启动。注意：IPv6 地址池发生变化时重新运行本脚本即可重新生成配置。"
- [[ -n "$oldcfg" ]] && log "旧配置备份：$oldcfg"
+ log "部署及服务健康检查通过；已启用开机启动"
 }
 status(){
  if [[ -f "$STATE_FILE" ]]; then
