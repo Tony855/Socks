@@ -53,6 +53,10 @@ XrayH IPv6 Batch 2.1.0
   UUID              VMess 用户 UUID（不提供则自动生成）
   EGRESS_STRATEGY   ForceIPv6（默认）或 UseIPv6
   MAX_INSTANCES     最大实例数，默认 256
+  IPV6_PROBE_JOBS   IPv6 并发检测数，默认 16，范围 1-64
+  IPV6_PROBE_CONNECT_TIMEOUT 单地址连接超时秒数，默认 2
+  IPV6_PROBE_TIMEOUT 单地址公网验证超时秒数，默认 5
+  IPV6_PROBE_TOTAL_TIMEOUT 本轮检测等待上限秒数，默认 20
   XRAY_BIN          Xray 二进制绝对路径
 
 示例：
@@ -216,12 +220,12 @@ else:
 for addr in addresses:
     ok, reason = results.get(addr, (False, "未完成检测"))
     if ok:
-        print(f"OK\\t{addr}")
+        print(f"OK\t{addr}")
     else:
-        print(f"FAIL\\t{addr}\\t{reason}")
+        print(f"FAIL\t{addr}\t{reason}")
 PY
 )" || die "IPv6 并发检测器执行失败"
- while IFS=$'\\t' read -r status addr reason; do
+ while IFS=$'\t' read -r status addr reason; do
    [[ -n "$addr" ]] || continue
    if [[ "$status" == OK ]]; then
      VALIDATED+=("$addr")
