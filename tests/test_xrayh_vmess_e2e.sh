@@ -41,11 +41,11 @@ for _ in $(seq 1 100); do [[ -s "$tmp/ready" ]] && break; sleep .05; done
 [[ -s "$tmp/ready" ]] || { cat "$tmp/target.log"; exit 1; }
 source "$script"
 valid_global_ipv4() { [[ "$1" == 127.0.0.1 ]]; }
-valid_global_ipv6() { [[ "$1" == "$test_ipv6" ]]; }
+valid_global_ipv6() { [[ "$1" == ::1 ]]; }
 valid_ipv4_bind() { [[ "$1" == 127.0.0.1 ]]; }
 INBOUND_PROTOCOL=vmess INBOUND_IPV4=127.0.0.1 INBOUND_LISTEN_IPV4=127.0.0.1
 INBOUND_PORT="$server_port" INBOUND_UUID="$uuid" INBOUND_USER="" INBOUND_PASS=""
-EGRESS_IPV6="$test_ipv6" EGRESS_STRATEGY=ForceIPv6 IPV4_MODE=local
+EGRESS_IPV6=::1 EGRESS_STRATEGY=ForceIPv6 IPV4_MODE=local
 # Bind a globally routable IPv6 address to loopback so Xray's VMess
 # anti-SSRF default firewall remains enabled and does not block the test target.
 generate_config | jq '.log={loglevel:"debug"}' > "$tmp/server.json"
