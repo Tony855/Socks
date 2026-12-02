@@ -26,6 +26,29 @@ except Exception:
  print("IPv4 必须是有效的公网全局地址",file=sys.stderr); sys.exit(1)
 PY
 }
+valid_ipv4_bind() {
+  python3 - "$1" <<'PY'
+import ipaddress,sys
+try:
+ ip=ipaddress.IPv4Address(sys.argv[1])
+ assert not (ip.is_multicast or ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_reserved)
+except Exception:
+ print("IPv4 监听地址必须是有效的单播地址",file=sys.stderr); sys.exit(1)
+PY
+}
+local_ipv4_bind() {
+ command -v ip >/dev/null 2>&1 || return 1
+ ip -o -4 addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | while read -r x; do
+   python3 - "$x" <<'PY' >/dev/null 2>&1 && { echo "$x"; break; }
+import ipaddress,sys
+ip=ipaddress.ip_address(sys.argv[1]); assert not (ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_unspecified)
+PY
+ done
+}
+is_local_bind_ipv4() {
+ valid_ipv4_bind "$1" || return 1
+ ip -o -4 addr show 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep -Fxq -- "$1"
+}
 valid_global_ipv6() {
   python3 - "$1" <<'PY'
 import ipaddress,sys
@@ -84,7 +107,7 @@ resolve_xray_bin() {
 
 check_xray_listener() {
   # Check the configured TCP socket; this does not prove auth or IPv6 egress.
-  python3 - "$INBOUND_IPV4" "$INBOUND_PORT" "${XRAY_LISTENER_ATTEMPTS:-3}" "${XRAY_LISTENER_TIMEOUT:-1.5}" <<'PY'
+  python3 "${INBOUND_LISTEN_IPV4:-$INBOUND_IPV4}" "$INBOUND_PORT" "${XRAY_LISTENER_ATTEMPTS:-3}" "${XRAY_LISTENER_TIMEOUT:-1.5}" <<'PY'
 import socket, sys, time
 host, port = sys.argv[1], int(sys.argv[2])
 attempts, timeout = int(sys.argv[3]), float(sys.argv[4])
@@ -103,9 +126,11 @@ PY
 }
 
 generate_config() {
- local proto="$INBOUND_PROTOCOL" listen="$INBOUND_IPV4" port="$INBOUND_PORT" strategy="${EGRESS_STRATEGY:-ForceIPv6}"
+ local proto="$INBOUND_PROTOCOL" listen="${INBOUND_LISTEN_IPV4:-$INBOUND_IPV4}" port="$INBOUND_PORT" strategy="${EGRESS_STRATEGY:-ForceIPv6}" mode="${IPV4_MODE:-local}"
  case "$proto" in socks|http|vmess) ;; *) die "本地入站只支持 socks/http/vmess"; return 1 ;; esac
- valid_global_ipv4 "$listen" || { die "入站必须使用公网 IPv4 地址"; return 1; }
+ valid_global_ipv4 "$INBOUND_IPV4" || { die "公网 IPv4 入站地址无效"; return 1; }
+ valid_ipv4_bind "$listen" || { die "本地 IPv4 监听地址无效"; return 1; }
+ case "$mode" in local) [[ "$listen" == "$INBOUND_IPV4" ]] || { die "本机绑定模式下监听地址必须等于公网 IPv4"; return 1; } ;; nat) ;; *) die "IPv4 模式只支持 local/nat"; return 1 ;; esac
  valid_port "$port" || { die "入站端口无效"; return 1; }
  port=$((10#$port))
  if [[ "$proto" != vmess && ( -z "$INBOUND_USER" || -z "$INBOUND_PASS" ) ]]; then
@@ -130,7 +155,19 @@ write_config_and_restart() {
  command -v jq >/dev/null 2>&1 || { die "缺少 jq"; return 1; }
  command -v ip >/dev/null 2>&1 || { die "缺少 iproute2"; return 1; }
  resolve_xray_bin || return 1
- is_local_ipv4 "$INBOUND_IPV4" || { die "入站 IPv4 必须是已配置在本机网卡上的公网 IPv4"; return 1; }
+ IPV4_MODE="${IPV4_MODE:-local}"
+ INBOUND_LISTEN_IPV4="${INBOUND_LISTEN_IPV4:-$INBOUND_IPV4}"
+ valid_global_ipv4 "$INBOUND_IPV4" || { die "公网 IPv4 入站地址无效"; return 1; }
+ case "$IPV4_MODE" in
+   local)
+     [[ "$INBOUND_LISTEN_IPV4" == "$INBOUND_IPV4" ]] || { die "本机绑定模式下监听地址必须等于公网 IPv4"; return 1; }
+     is_local_ipv4 "$INBOUND_IPV4" || { die "本机绑定模式要求公网 IPv4 已配置在本机网卡"; return 1; }
+     ;;
+   nat)
+     is_local_bind_ipv4 "$INBOUND_LISTEN_IPV4" || { die "NAT 模式要求本地监听 IPv4 已配置在本机网卡"; return 1; }
+     ;;
+   *) die "IPv4 模式只支持 local/nat"; return 1 ;;
+ esac
  is_local_ipv6 "$EGRESS_IPV6" || { die "IPv6 出站地址必须是已配置在本机网卡上的公网 IPv6"; return 1; }
  local group temp backup="" service_temp="" service_backup="" had_service=0
  group="$(id -gn nobody 2>/dev/null || id -gn)"
@@ -275,15 +312,27 @@ UNIT
    return 1
  fi
  [[ -n "$service_backup" ]] && rm -f "$service_backup"
- log "已配置：公网 IPv4 入站 $INBOUND_IPV4:$INBOUND_PORT；直连 IPv6 出站源地址 $EGRESS_IPV6"
+ log "已配置：公网 IPv4 入站 $INBOUND_IPV4:$INBOUND_PORT（本地监听 $INBOUND_LISTEN_IPV4）；直连 IPv6 出站源地址 $EGRESS_IPV6（策略 ${EGRESS_STRATEGY:-ForceIPv6}）"
 }
 
 prompt_and_run() {
  local a
  INBOUND_PROTOCOL=socks; INBOUND_PORT=21080; INBOUND_USER=""; INBOUND_PASS=""; INBOUND_UUID=""; EGRESS_STRATEGY="${EGRESS_STRATEGY:-ForceIPv6}"
+ IPV4_MODE=local
  INBOUND_IPV4="$(local_ipv4 2>/dev/null || true)"
+ INBOUND_LISTEN_IPV4="$INBOUND_IPV4"
  EGRESS_IPV6="$(local_ipv6 2>/dev/null || true)"
- read -r -p "本机公网 IPv4 入站地址 [$INBOUND_IPV4]: " a; [[ -n "$a" ]] && INBOUND_IPV4="$a"
+ read -r -p "IPv4 模式 local/nat (默认 local): " a; [[ -n "$a" ]] && IPV4_MODE="$a"
+ if [[ "$IPV4_MODE" == nat ]]; then
+   INBOUND_LISTEN_IPV4="$(local_ipv4_bind 2>/dev/null || true)"
+   read -r -p "公网 IPv4（NAT 映射地址）: " INBOUND_IPV4
+   read -r -p "本机 IPv4 监听地址 [$INBOUND_LISTEN_IPV4]: " a; [[ -n "$a" ]] && INBOUND_LISTEN_IPV4="$a"
+ elif [[ "$IPV4_MODE" == local ]]; then
+   read -r -p "本机公网 IPv4 入站地址 [$INBOUND_IPV4]: " a; [[ -n "$a" ]] && INBOUND_IPV4="$a"
+   INBOUND_LISTEN_IPV4="$INBOUND_IPV4"
+ else
+   die "IPv4 模式只支持 local/nat"; return 1
+ fi
  read -r -p "本机公网 IPv6 出站源地址 [$EGRESS_IPV6]: " a; [[ -n "$a" ]] && EGRESS_IPV6="$a"
  read -r -p "IPv6 策略 UseIPv6/ForceIPv6 (默认 ForceIPv6): " a; [[ -n "$a" ]] && EGRESS_STRATEGY="$a"
  read -r -p "入站协议 socks/http/vmess (默认 socks): " a; [[ -n "$a" ]] && INBOUND_PROTOCOL="$a"
