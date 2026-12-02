@@ -121,3 +121,10 @@ CI 使用真实 Xray Core 客户端与服务端进行 VMess 握手，并从 IPv4
 bash -n XrayH-ipv6.sh
 bash tests/test_xrayh_ipv6.sh XrayH-ipv6.sh
 ```
+
+### Xray Core compatibility and CI verification
+
+- The generated freedom outbound places the IPv6 policy at `streamSettings.sockopt.domainStrategy`, alongside the explicit `sendThrough` source address. This avoids the deprecated `outbound.targetStrategy` and `freedom.domainStrategy` compatibility migrations.
+- CI pins Xray Core `v26.11.9` and verifies the published release asset SHA-256 before testing.
+- CI starts a real VMess server and client, then requests a target bound only to IPv6. This proves VMess can carry traffic through the IPv4 listener to an IPv6-only destination in the isolated runner.
+- Xray Core 26.11.9 itself emits a deprecation warning for VMess. The protocol remains supported for compatibility in this script, but operators should consider VLESS with encryption for new deployments.
