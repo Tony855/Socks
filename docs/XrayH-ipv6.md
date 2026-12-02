@@ -1,5 +1,7 @@
 # XrayH-ipv6.sh
 
+Version: `1.2.0` (release candidate)
+
 独立中继脚本：**客户端通过本机公网 IPv4 入站，Xray Core 直接通过本机公网 IPv6 出站访问目标网站**。不连接上游代理，不修改 `Xraysocks-DFauth.sh`、`XrayL.sh` 或仓库现有 `VERSION`。
 
 ## 流程
