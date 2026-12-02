@@ -691,7 +691,7 @@ regenerate_client_configs(){
   resolve_xray
   local stage backup file
   stage="$(mktemp -d "$CONFIG_DIR/.clients-stage.XXXXXX")" || die "无法创建客户端暂存目录"
-  backup="$CONFIG_DIR/.clients-backup.$"
+  backup="$CONFIG_DIR/.clients-backup.$-$RANDOM"
   [[ ! -e "$backup" ]] || { rm -rf "$stage"; die "客户端备份路径已存在：$backup"; }
   if ! python3 - "$CONFIG_FILE" "$STATE_FILE" "$CLIENT_CONFIG_DIR" "$stage" <<'PY'
 import json, os, sys
