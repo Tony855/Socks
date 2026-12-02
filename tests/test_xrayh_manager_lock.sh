@@ -9,17 +9,14 @@ MANAGER_SETTINGS_FILE="$CONFIG_DIR/manager.env"
 mkdir -p "$CONFIG_DIR"
 chmod 0750 "$CONFIG_DIR"
 
-lock_in_scope() {
-  local MANAGER_LOCK_FD
-  acquire_manager_lock
-}
-lock_in_scope
+lock_probe() { :; }
+with_manager_lock lock_probe
 [[ "$(stat -c '%a' "$CONFIG_DIR/.manager.lock")" == 600 ]]
 
 # A second writer must fail fast while another process holds the lock.
 exec 9> "$CONFIG_DIR/.manager.lock"
 flock -n 9
-if rotate_credentials all >"$tmp/contended.out" 2>&1; then
+if with_manager_lock lock_probe >"$tmp/contended.out" 2>&1; then
   echo "expected concurrent mutation to be rejected" >&2
   exit 1
 fi
@@ -29,7 +26,7 @@ exec 9>&-
 
 # The descriptor is scoped to the caller; returning from the menu operation
 # must release it so the next action in the same interactive process works.
-lock_in_scope
+with_manager_lock lock_probe
 exec 9> "$CONFIG_DIR/.manager.lock"
 flock -n 9
 flock -u 9
@@ -52,7 +49,7 @@ save_manager_settings
 rm -f "$CONFIG_DIR/.manager.lock"
 touch "$tmp/lock-target"
 ln -s "$tmp/lock-target" "$CONFIG_DIR/.manager.lock"
-if lock_in_scope >"$tmp/symlink.out" 2>&1; then
+if with_manager_lock lock_probe >"$tmp/symlink.out" 2>&1; then
   echo "expected symlink lock rejection" >&2
   exit 1
 fi
