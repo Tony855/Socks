@@ -214,38 +214,45 @@ UNIT
  # Roll back both files if any systemd operation fails; never leave a failed
  # candidate unit/config installed after daemon-reload, enable, or restart errors.
  rollback_deployment() {
-   local reason="$1" rollback_failed=0
+   local reason="$1" rollback_failed=0 config_restored=1 service_restored=1
    log "部署失败（$reason），先停止候选服务并恢复旧状态"
-   # disable does not stop a running process; stop before removing candidate files.
+   # A stop error is harmless only when systemd confirms the unit is not active.
    if ! systemctl stop xrayH-ipv6.service >/dev/null 2>&1; then
-     log "警告：停止候选服务失败"
-     rollback_failed=1
+     if systemctl is-active --quiet xrayH-ipv6.service; then
+       log "警告：停止候选服务失败，进程可能仍在运行"
+       rollback_failed=1
+     fi
    fi
    if [[ -n "$backup" ]]; then
      if ! cp -a "$backup" "$CONFIG_FILE"; then
        log "错误：恢复旧配置失败：$CONFIG_FILE（备份保留：$backup）"
        rollback_failed=1
+       config_restored=0
      fi
    elif ! rm -f "$CONFIG_FILE"; then
      log "错误：清理首次部署候选配置失败：$CONFIG_FILE"
      rollback_failed=1
+     config_restored=0
    fi
    if (( had_service )); then
      if ! cp -a "$service_backup" "$SERVICE_FILE"; then
        log "错误：恢复旧服务文件失败：$SERVICE_FILE（备份保留：$service_backup）"
        rollback_failed=1
+       service_restored=0
      fi
    else
      if ! rm -f "$SERVICE_FILE"; then
        log "错误：清理首次部署候选服务文件失败：$SERVICE_FILE"
        rollback_failed=1
+       service_restored=0
      fi
    fi
    if ! systemctl daemon-reload; then
      log "警告：回滚后的 systemd daemon-reload 失败"
      rollback_failed=1
+     service_restored=0
    fi
-   if (( had_service )); then
+   if (( had_service && config_restored && service_restored )); then
      if (( service_was_enabled )); then
        systemctl enable xrayH-ipv6.service >/dev/null 2>&1 || { log "警告：恢复旧服务 enable 状态失败"; rollback_failed=1; }
      else
@@ -257,9 +264,16 @@ UNIT
      else
        systemctl stop xrayH-ipv6.service >/dev/null 2>&1 || { log "警告：旧服务原本未运行，但恢复后无法确保其停止"; rollback_failed=1; }
      fi
-   else
+   elif (( ! had_service && service_restored )); then
      systemctl disable xrayH-ipv6.service >/dev/null 2>&1 || { log "警告：禁用首次部署候选服务失败"; rollback_failed=1; }
-     systemctl is-active --quiet xrayH-ipv6.service && { log "警告：首次部署候选服务仍处于 active 状态"; rollback_failed=1; }
+     if systemctl is-active --quiet xrayH-ipv6.service; then
+       log "警告：首次部署候选服务仍处于 active 状态"
+       rollback_failed=1
+     fi
+   else
+     # Never restart a candidate unit with a config or unit file that failed to restore.
+     log "警告：恢复文件不完整，保持服务停止；禁止启动未确认的候选配置"
+     systemctl disable xrayH-ipv6.service >/dev/null 2>&1 || true
    fi
    if (( rollback_failed )); then
      log "严重错误：回滚不完整；请人工核对配置、服务文件及 systemd 状态"
