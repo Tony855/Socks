@@ -41,6 +41,8 @@ jobs:
           grep -Fq 'touch /var/log/xrayL/access.log /var/log/xrayL/error.log' Xraysocks-DFauth.sh
       - name: XrayH IPv6 batch installer architecture tests
         run: bash tests/test_xrayh_ipv6_batch.sh XrayH-ipv6-batch.sh
+      - name: XrayH batch EXIT trap scope and rollback cleanup test
+        run: bash tests/test_xrayh_batch_exit_trap.sh XrayH-ipv6-batch.sh
       - name: Public IPv4 and exporter tests
         run: bash tests/test_public_ip.sh Xraysocks-DFauth.sh
       - name: Runtime config merge tests
