@@ -11,6 +11,12 @@ bash "$script" --help | grep -Fq -- '--install'
 # and rollback must restore all three coupled deployment artifacts.
 grep -Fq 'preflight_install(){' "$script"
 grep -Fq 'discover_pool(){' "$script"
+grep -Fq 'show_plan(){' "$script"
+grep -Fq 'show_plan' "$script"
+grep -Fq 'generate_client_configs(){' "$script"
+grep -Fq 'CLIENT_CONFIG_DIR="$CONFIG_DIR/clients"' "$script"
+grep -Fq 'client-%03d.json' "$script"
+grep -Fq '客户端配置目录：%s' "$script"
 grep -Fq 'snapshot_deployment(){' "$script"
 grep -Fq 'restore_deployment(){' "$script"
 grep -Fq 'activate_deployment(){' "$script"

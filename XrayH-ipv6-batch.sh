@@ -10,6 +10,7 @@ CONFIG_FILE="$CONFIG_DIR/config.json"
 SERVICE_FILE="/etc/systemd/system/xrayH-ipv6-batch.service"
 LOG_DIR="/var/log/xrayH-ipv6-batch"
 STATE_FILE="$CONFIG_DIR/instances.tsv"
+CLIENT_CONFIG_DIR="$CONFIG_DIR/clients"
 XRAY_BIN="${XRAY_BIN:-}"
 PUBLIC_IPV4="${PUBLIC_IPV4:-}"
 LISTEN_IPV4="${LISTEN_IPV4:-}"
@@ -153,6 +154,21 @@ with open(path+".instances","w",encoding="utf-8") as f:
     for x in state: f.write(f'{x["index"]}\t{x["ipv6"]}\t{x["port"]}\n')
 PY
 }
+generate_client_configs(){
+ local output_dir="$1"
+ python3 - "$output_dir" "$PUBLIC_IPV4" "$PORT_BASE" "$PROTOCOL" "$USERNAME" "$PASSWORD" "${#VALIDATED[@]}" <<'PY'
+import json,os,sys
+out_dir,server,base,proto,user,password,count=sys.argv[1:]
+os.makedirs(out_dir,mode=0o700,exist_ok=True)
+for i in range(int(count)):
+    port=int(base)+i
+    cfg={"log":{"loglevel":"warning"},"inbounds":[{"listen":"127.0.0.1","port":1080,"protocol":"socks","settings":{"auth":"noauth","udp":True},"tag":"local-socks"}],"outbounds":[{"protocol":proto,"tag":"proxy-out","settings":{"servers":[{"address":server,"port":port,"users":[{"user":user,"pass":password}]}]}},{"protocol":"freedom","tag":"direct"}],"routing":{"rules":[{"type":"field","inboundTag":["local-socks"],"outboundTag":"proxy-out"}]}}
+    path=os.path.join(out_dir,"client-%03d.json"%(i+1))
+    with open(path,"w",encoding="utf-8") as f: json.dump(cfg,f,ensure_ascii=False,indent=2)
+    os.chmod(path,0o600)
+PY
+}
+
 preflight_install(){
  need_root
  deps
@@ -180,6 +196,7 @@ discover_pool(){
 snapshot_deployment(){
  local backup_dir="$1"
  [[ -f "$CONFIG_DIR/config.json" ]] && cp -a "$CONFIG_DIR/config.json" "$backup_dir/config.json"
+ [[ -d "$CLIENT_CONFIG_DIR" ]] && cp -a "$CLIENT_CONFIG_DIR" "$backup_dir/clients"
  [[ -f "$STATE_FILE" ]] && cp -a "$STATE_FILE" "$backup_dir/instances.tsv"
  [[ -f "$SERVICE_FILE" ]] && cp -a "$SERVICE_FILE" "$backup_dir/service"
 }
@@ -187,6 +204,8 @@ restore_deployment(){
  local backup_dir="$1" had_unit="$2"
  systemctl stop xrayH-ipv6-batch.service >/dev/null 2>&1 || true
  if [[ -f "$backup_dir/config.json" ]]; then cp -a "$backup_dir/config.json" "$CONFIG_DIR/config.json"; else rm -f "$CONFIG_DIR/config.json"; fi
+ rm -rf "$CLIENT_CONFIG_DIR"
+ [[ -d "$backup_dir/clients" ]] && cp -a "$backup_dir/clients" "$CLIENT_CONFIG_DIR"
  if [[ -f "$backup_dir/instances.tsv" ]]; then cp -a "$backup_dir/instances.tsv" "$STATE_FILE"; else rm -f "$STATE_FILE"; fi
  if [[ -f "$backup_dir/service" ]]; then cp -a "$backup_dir/service" "$SERVICE_FILE"; else rm -f "$SERVICE_FILE"; fi
  systemctl daemon-reload || true
@@ -198,9 +217,12 @@ restore_deployment(){
  else systemctl disable xrayH-ipv6-batch.service >/dev/null 2>&1 || true; fi
 }
 activate_deployment(){
- local stage_dir="$1" config_tmp="$CONFIG_DIR/.config.new.$$" state_tmp="$CONFIG_DIR/.instances.new.$$" unit_tmp="$SERVICE_FILE.tmp.$$"
+ local stage_dir="$1" config_tmp="$CONFIG_DIR/.config.new.${BASHPID}" state_tmp="$CONFIG_DIR/.instances.new.${BASHPID}" unit_tmp="$SERVICE_FILE.tmp.${BASHPID}" clients_tmp="$CONFIG_DIR/.clients.new.${BASHPID}"
  install -o root -g nogroup -m 0640 "$stage_dir/config.json" "$config_tmp" || return 1
  install -o root -g root -m 0600 "$stage_dir/config.json.instances" "$state_tmp" || return 1
+ install -d -o root -g root -m 0700 "$clients_tmp" || return 1
+ cp -a "$stage_dir/clients/." "$clients_tmp/" || return 1
+ chmod 0700 "$clients_tmp" || return 1
  cat > "$unit_tmp" <<UNIT || return 1
 [Unit]
 Description=XrayH IPv4 ingress to automatic IPv6 pool
@@ -225,6 +247,10 @@ UNIT
  chmod 0644 "$unit_tmp" || return 1
  mv -f "$config_tmp" "$CONFIG_DIR/config.json" || return 1
  mv -f "$state_tmp" "$STATE_FILE" || return 1
+ rm -rf "$CLIENT_CONFIG_DIR.old.${BASHPID}"
+ if [[ -d "$CLIENT_CONFIG_DIR" ]]; then mv "$CLIENT_CONFIG_DIR" "$CLIENT_CONFIG_DIR.old.${BASHPID}" || return 1; fi
+ mv "$clients_tmp" "$CLIENT_CONFIG_DIR" || return 1
+ rm -rf "$CLIENT_CONFIG_DIR.old.${BASHPID}"
  mv -f "$unit_tmp" "$SERVICE_FILE" || return 1
  systemctl daemon-reload || return 1
  systemctl enable xrayH-ipv6-batch.service || return 1
@@ -232,6 +258,18 @@ UNIT
  systemctl is-active --quiet xrayH-ipv6-batch.service || return 1
  "$XRAY_BIN" run -test -config "$CONFIG_DIR/config.json" || return 1
 }
+show_plan(){
+  local i=0 addr port
+  printf '\n部署计划：\n'
+  printf '公网 IPv4：%s\n协议：%s\n实例数量：%s\n客户端配置目录：%s\n' "$PUBLIC_IPV4" "$PROTOCOL" "${#VALIDATED[@]}" "$CLIENT_CONFIG_DIR"
+  printf '%-5s %-40s %-8s %s\n' "序号" "IPv6 出口" "端口" "客户端入口"
+  for addr in "${VALIDATED[@]}"; do
+    port=$((10#$PORT_BASE+i))
+    printf '%-5s %-40s %-8s %s:%s\n' "$((i+1))" "$addr" "$port" "$PUBLIC_IPV4" "$port"
+    ((i+=1))
+  done
+}
+
 install_all(){
  need_root
  deps
@@ -252,6 +290,7 @@ install_all(){
  trap 'rc=$?; if (( rc != 0 && SNAPSHOT_READY == 1 )); then restore_deployment "$backup_dir" "$had_unit"; fi; rm -rf "$stage_dir" "$backup_dir"; exit "$rc"' EXIT
  CONFIG_FILE="$stage_dir/config.json"
  generate_config
+ generate_client_configs "$stage_dir/clients"
  "$XRAY_BIN" run -test -config "$CONFIG_FILE" || die "Xray 配置校验失败；现有服务未变更"
  snapshot_deployment "$backup_dir"
  SNAPSHOT_READY=1
@@ -264,9 +303,9 @@ install_all(){
  CONFIG_FILE="$CONFIG_DIR/config.json"
  local i=0 addr port
  printf '\n部署完成：\n'
- printf '公网 IPv4 入口：%s\n协议：%s\n账号：%s\n密码：%s\n' "$PUBLIC_IPV4" "$PROTOCOL" "$USERNAME" "$PASSWORD"
+ printf '公网 IPv4 入口：%s\n协议：%s\n账号：%s\n密码：%s\n客户端配置目录：%s\n' "$PUBLIC_IPV4" "$PROTOCOL" "$USERNAME" "$PASSWORD" "$CLIENT_CONFIG_DIR"
  printf '%-5s %-40s %-8s %s\n' "序号" "IPv6 出口" "端口" "代理入口"
- while IFS=$'\t' read -r i addr port; do printf '%-5s %-40s %-8s %s:%s\n' "$i" "$addr" "$port" "$PUBLIC_IPV4" "$port"; done < "$STATE_FILE"
+ while IFS=$'\t' read -r i addr port; do printf '%-5s %-40s %-8s %s:%s  客户端配置：%s/client-%03d.json\n' "$i" "$addr" "$port" "$PUBLIC_IPV4" "$port" "$CLIENT_CONFIG_DIR" "$i"; done < "$STATE_FILE"
  log "部署及服务健康检查通过；已启用开机启动"
 }
 status(){
