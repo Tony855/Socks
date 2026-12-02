@@ -4,7 +4,7 @@
 set -Eeuo pipefail
 umask 077
 
-VERSION="2.2.0"
+VERSION="2.3.0"
 CONFIG_DIR="/etc/xrayH-ipv6-batch"
 MANAGER_SETTINGS_FILE="$CONFIG_DIR/manager.env"
 CONFIG_FILE="$CONFIG_DIR/config.json"
@@ -60,7 +60,7 @@ load_manager_settings(){
 load_manager_settings
 usage(){
 cat <<'EOF'
-XrayH IPv6 Batch 2.2.0
+XrayH IPv6 Batch 2.3.0
 自动读取网卡全部可用公网 IPv6：每个 IPv6 对应一个独立入站端口。
 所有客户端连接同一公网 IPv4，使用不同端口选择不同 IPv6 出口。
 
@@ -86,6 +86,7 @@ XrayH IPv6 Batch 2.2.0
 示例：
   sudo ./XrayH-ipv6-batch.sh --scan
   sudo ./XrayH-ipv6-batch.sh --install
+  sudo ./XrayH-ipv6-batch.sh --rotate-credentials
 
 首次安装会在 Debian/Ubuntu 上补齐依赖；缺少 Xray 时自动安装已校验的官方核心 v26.11.9（x86_64）。
 EOF
@@ -570,6 +571,94 @@ install_all(){
  done < "$STATE_FILE"
  log "部署及服务健康检查通过；已启用开机启动"
 }
+
+rotate_credentials(){
+  need_root
+  [[ -s "$CONFIG_FILE" && -s "$STATE_FILE" && -d "$CLIENT_CONFIG_DIR" ]] || { log "未找到完整部署配置；请先完成安装"; return 1; }
+  resolve_xray
+  local stage backup had_unit=0
+  stage="$(mktemp -d "$CONFIG_DIR/.rotate-stage.XXXXXX")" || die "无法创建认证轮换暂存目录"
+  backup="$(mktemp -d "$CONFIG_DIR/.rotate-backup.XXXXXX")" || { rm -rf "$stage"; die "无法创建认证轮换备份目录"; }
+  if ! cp -a "$CONFIG_FILE" "$stage/config.json" || ! cp -a "$STATE_FILE" "$stage/config.json.instances" ||
+     ! mkdir -m 0700 "$stage/clients" || ! cp -a "$CLIENT_CONFIG_DIR/." "$stage/clients/"; then
+    rm -rf "$stage" "$backup"; log "暂存现有配置失败，未修改运行服务"; return 1
+  fi
+  if ! python3 - "$stage/config.json" "$stage/clients" "$stage/credentials.txt" <<'PY'
+import json, os, secrets, sys, uuid
+server_path, clients_dir, credentials_path = sys.argv[1:]
+with open(server_path, encoding="utf-8") as f: server=json.load(f)
+protocols={x.get("protocol") for x in server.get("inbounds", [])} & {"socks","http","vmess"}
+if not protocols: raise SystemExit("no supported inbound")
+creds={}
+if protocols & {"socks","http"}:
+    creds={"username":"xrayh"+secrets.token_hex(6),"password":secrets.token_urlsafe(32)}
+if "vmess" in protocols: creds["uuid"]=str(uuid.uuid4())
+for inbound in server.get("inbounds", []):
+    proto=inbound.get("protocol")
+    if proto not in protocols: continue
+    settings=inbound.get("settings", {})
+    if proto in ("socks","http"):
+        accounts=settings.get("accounts")
+        if not isinstance(accounts,list) or not accounts: raise ValueError("inbound accounts missing")
+        for a in accounts: a.update(user=creds["username"],pass_=creds["password"]); a["pass"]=a.pop("pass_")
+    else:
+        users=settings.get("clients")
+        if not isinstance(users,list) or not users: raise ValueError("vmess inbound clients missing")
+        for u in users: u["id"]=creds["uuid"]
+with open(server_path,"w",encoding="utf-8") as f: json.dump(server,f,ensure_ascii=False,indent=2); f.write("\\n")
+names=sorted(n for n in os.listdir(clients_dir) if n=="client-all.json" or (n.startswith("client-") and n.endswith(".json")))
+if "client-all.json" not in names: raise ValueError("client-all.json missing")
+counts={p:0 for p in protocols}
+for name in names:
+    path=os.path.join(clients_dir,name)
+    if os.path.islink(path) or not os.path.isfile(path): raise ValueError("unsafe client file")
+    with open(path,encoding="utf-8") as f: cfg=json.load(f)
+    for out in cfg.get("outbounds",[]):
+        proto=out.get("protocol")
+        if proto not in protocols: continue
+        settings=out.get("settings",{})
+        if proto in ("socks","http"):
+            servers=settings.get("servers")
+            if not isinstance(servers,list) or not servers: raise ValueError(f"{name}: servers missing")
+            for srv in servers:
+                users=srv.get("users")
+                if not isinstance(users,list) or not users: raise ValueError(f"{name}: users missing")
+                for u in users: u.update(user=creds["username"],pass_=creds["password"]); u["pass"]=u.pop("pass_")
+        else:
+            for endpoint in settings.get("vnext",[]):
+                for u in endpoint.get("users",[]): u["id"]=creds["uuid"]
+            if not settings.get("vnext"): raise ValueError(f"{name}: vnext missing")
+        counts[proto]+=1
+    tmp=path+".new"
+    with open(tmp,"w",encoding="utf-8") as f: json.dump(cfg,f,ensure_ascii=False,indent=2); f.write("\\n")
+    os.chmod(tmp,0o600); os.replace(tmp,path)
+if any(v==0 for v in counts.values()): raise ValueError(f"client outbound missing: {counts}")
+os.chmod(clients_dir,0o700)
+with open(credentials_path,"w",encoding="utf-8") as f:
+    for k,v in creds.items(): f.write(f"{k}={v}\\n")
+os.chmod(credentials_path,0o600)
+PY
+  then
+    rm -rf "$stage" "$backup"; log "认证配置结构校验失败，现有服务未变更"; return 1
+  fi
+  if ! "$XRAY_BIN" run -test -config "$stage/config.json" || ! "$XRAY_BIN" run -test -config "$stage/clients/client-all.json"; then
+    rm -rf "$stage" "$backup"; log "Xray 暂存配置验证失败，现有服务未变更"; return 1
+  fi
+  snapshot_deployment "$backup"
+  [[ -f "$SERVICE_FILE" ]] && had_unit=1
+  OLD_ENABLED=0; OLD_ACTIVE=0
+  systemctl is-enabled --quiet xrayH-ipv6-batch.service && OLD_ENABLED=1 || true
+  systemctl is-active --quiet xrayH-ipv6-batch.service && OLD_ACTIVE=1 || true
+  if ! activate_deployment "$stage"; then
+    restore_deployment "$backup" "$had_unit"; rm -rf "$stage" "$backup"
+    log "认证切换或服务健康检查失败，已恢复旧配置"; return 1
+  fi
+  printf "\\n认证凭据已轮换并通过健康检查。请立即保存新凭据：\\n"
+  cat "$stage/credentials.txt"
+  rm -rf "$stage" "$backup"
+  log "服务端、独立客户端和 client-all.json 已同步更新"
+}
+
 status(){
  if [[ -f "$STATE_FILE" ]]; then
    printf 'IPv4 入口配置及 IPv6 分配：\n'
@@ -681,7 +770,8 @@ interactive_menu(){
     printf '  6. 查看客户端配置文件\n'
     printf '  7. 查看当前检测参数\n'
     printf '  8. 修改并保存部署参数\n'
-    printf '  9. 命令行帮助\n'
+    printf '  9. 轮换所有协议认证凭据\n'
+    printf ' 10. 命令行帮助\n'
     printf '  0. 退出\n'
     printf '====================================================\n'
     read -r -p '请输入菜单编号: ' choice || { printf '\n'; return 0; }
@@ -705,7 +795,8 @@ interactive_menu(){
           "$IPV6_PROBE_TOTAL_TIMEOUT" "$MAX_INSTANCES" "$PORT_BASE" "$PROTOCOLS"
         ;;
       8) settings_menu ;;
-      9) usage ;;
+      9) rotate_credentials ;;
+      10) usage ;;
       0) return 0 ;;
       *) log "无效选项，请重新选择" ;;
     esac
@@ -719,6 +810,7 @@ case "${1:---menu}" in
  --version|-v) echo "$VERSION" ;;
  --scan) need_root; deps; validate_protocols; [[ -n "$PUBLIC_IPV4" ]] || PUBLIC_IPV4="$(discover_public_ipv4 || true)"; is_global4 "$PUBLIC_IPV4" || die "无法自动确定公网 IPv4，请设置 PUBLIC_IPV4"; valid_port "$PORT_BASE" || die "PORT_BASE 无效"; scan ;;
  --install) install_all ;;
+ --rotate-credentials) rotate_credentials ;;
  --status) status ;;
  *) usage; die "未知参数：$1" ;;
 esac
