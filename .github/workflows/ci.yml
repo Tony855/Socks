@@ -45,11 +45,15 @@ jobs:
       - name: Download Xray core for real config validation
         shell: bash
         run: |
-          url="$(curl -fsSL https://api.github.com/repos/XTLS/Xray-core/releases/latest | jq -r '.assets[] | select(.name == "Xray-linux-64.zip") | .browser_download_url' | head -n 1)"
-          test -n "$url"
+          # Pin the tested Xray release and verify its published GitHub asset digest.
+          version="v26.11.9"
+          url="https://github.com/XTLS/Xray-core/releases/download/$version/Xray-linux-64.zip"
+          expected_sha256="b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82"
           curl -fsSL "$url" -o /tmp/xray-linux-64.zip
+          echo "$expected_sha256  /tmp/xray-linux-64.zip" | sha256sum --check --status
           unzip -p /tmp/xray-linux-64.zip xray > /tmp/xray-core
           chmod 0755 /tmp/xray-core
+          test "$(/tmp/xray-core version | head -n 1 | awk '{print $2}')" = "26.11.9"
           echo "XRAY_BIN=/tmp/xray-core" >> "$GITHUB_ENV"
       - name: XrayH IPv6 and multi-protocol tests
         shell: bash
