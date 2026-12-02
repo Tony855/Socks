@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -Eeuo pipefail
+set -Eeuxo pipefail
 script="$1"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
