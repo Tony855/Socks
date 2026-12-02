@@ -334,7 +334,7 @@ install_all(){
  deps
  resolve_xray
  preflight_install
- log "安全提示：SOCKS/HTTP 入站账号密码及 VMess UUID 均不提供传输加密；建议限制可信客户端来源 IP。安装器不会修改现有防火墙规则。"
+ log "安全提示：SOCKS/HTTP 入站账号密码及 VMess UUID 均不提供传输加密；建议在主机防火墙和云安全组限制可信客户端来源 IP。安装器不会修改现有防火墙规则。"
  discover_pool
  log "生成部署计划"
  show_plan
