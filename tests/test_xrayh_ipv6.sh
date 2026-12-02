@@ -88,6 +88,24 @@ grep -Fq 'rollback_deployment "服务重启或运行状态检查"' "$script" || 
 grep -Fq 'cp -a "$service_backup" "$SERVICE_FILE"' "$script" || fail 'rollback must restore previous service unit'
 pass=$((pass+6))
 
+# Exercise the proxy egress verifier with a deterministic curl stub (no external network).
+mkdir -p "$tmp/bin"
+cat > "$tmp/bin/curl" <<'CURL'
+#!/usr/bin/env bash
+printf '%s\\n' "${MOCK_EGRESS_IP:-2001:4860:4860::8888}"
+CURL
+chmod +x "$tmp/bin/curl"
+PATH="$tmp/bin:$PATH"
+INBOUND_PROTOCOL=socks
+INBOUND_LISTEN_IPV4=127.0.0.1
+INBOUND_PORT=21080
+INBOUND_USER=test-user
+INBOUND_PASS=test-pass
+EGRESS_IPV6=2001:4860:4860::8888
+check_xray_egress || fail 'valid IPv6 proxy egress was rejected'
+if MOCK_EGRESS_IP=192.0.2.1 check_xray_egress >/dev/null 2>&1; then fail 'IPv4 proxy egress was accepted'; fi
+pass=$((pass+2))
+
 # NAT mode must bind the private/local interface while retaining the public endpoint as metadata.
 IPV4_MODE=nat
 INBOUND_IPV4=8.8.8.8
