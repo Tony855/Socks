@@ -161,6 +161,8 @@ except Exception as exc:
  print(f"IPv6 代理出口验证失败：{exc}",file=sys.stderr)
  sys.exit(1)
 PY
+  local validation_status=$?
+  (( validation_status == 0 )) || return "$validation_status"
   log "IPv6 代理出口验证通过：$actual"
 }
 generate_config() {
