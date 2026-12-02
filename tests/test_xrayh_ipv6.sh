@@ -84,7 +84,8 @@ for proto in socks http vmess; do
    (.outbounds[0].protocol=="freedom") and
    (.outbounds[0].tag=="direct-ipv6") and
    (.outbounds[0].sendThrough=="2001:4860:4860::8888") and
-   (.outbounds[0].sockopt.domainStrategy=="UseIPv6") and
+   (.outbounds[0].streamSettings.sockopt.domainStrategy=="ForceIPv6") and
+   (.routing|has("domainStrategy")|not) and
    (.routing.rules[0].outboundTag=="direct-ipv6") and
    (.routing.rules[0].inboundTag==["ipv4-in"])
  ' "$tmp/$proto.json" >/dev/null || fail "$proto architecture invariant"
@@ -101,6 +102,13 @@ if [[ -n "${XRAY_BIN:-}" && -x "$XRAY_BIN" ]]; then
 else
  echo "SKIP: XRAY_BIN unavailable; real-core config validation not run"
 fi
+
+# The explicit compatibility mode may prefer IPv6 but can fall back to AsIs.
+EGRESS_IPV6_STRATEGY=UseIPv6
+generate_config > "$tmp/socks-prefer-ipv6.json" || fail 'UseIPv6 generation'
+jq -e '.outbounds[0].streamSettings.sockopt.domainStrategy=="UseIPv6"' "$tmp/socks-prefer-ipv6.json" >/dev/null || fail 'UseIPv6 compatibility strategy'
+EGRESS_IPV6_STRATEGY=ForceIPv6
+pass=$((pass+2))
 jq -e '.inbounds[0].settings.accounts[0]=={user:"test-user",pass:"p@ss:/?#"} and .inbounds[0].settings.udp==false' "$tmp/socks.json" >/dev/null || fail 'SOCKS auth/UDP settings'
 INBOUND_PROTOCOL=http
 generate_config > "$tmp/http-auth.json"
