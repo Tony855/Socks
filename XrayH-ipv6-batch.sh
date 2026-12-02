@@ -345,25 +345,28 @@ install_all(){
  touch "$LOG_DIR/access.log" "$LOG_DIR/error.log"
  chown nobody:nogroup "$LOG_DIR"/*.log
  chmod 0640 "$LOG_DIR"/*.log
- local stage_dir backup_dir oldunit="$SERVICE_FILE" had_unit=0
- stage_dir="$(mktemp -d "$CONFIG_DIR/.stage.XXXXXX")"
- backup_dir="$(mktemp -d "$CONFIG_DIR/.backup.XXXXXX")"
+ local oldunit="$SERVICE_FILE"
+ # EXIT traps run after function-local variables have gone out of scope under set -u.
+ # Keep cleanup/rollback paths in globals so every failure path can safely restore state.
+ DEPLOY_STAGE_DIR="$(mktemp -d "$CONFIG_DIR/.stage.XXXXXX")"
+ DEPLOY_BACKUP_DIR="$(mktemp -d "$CONFIG_DIR/.backup.XXXXXX")"
+ DEPLOY_HAD_UNIT=0
  SNAPSHOT_READY=0
- trap 'rc=$?; if (( rc != 0 && SNAPSHOT_READY == 1 )); then restore_deployment "$backup_dir" "$had_unit"; fi; rm -rf "$stage_dir" "$backup_dir"; exit "$rc"' EXIT
- CONFIG_FILE="$stage_dir/config.json"
+ trap 'rc=$?; if (( rc != 0 && SNAPSHOT_READY == 1 )); then restore_deployment "$DEPLOY_BACKUP_DIR" "$DEPLOY_HAD_UNIT"; fi; rm -rf "$DEPLOY_STAGE_DIR" "$DEPLOY_BACKUP_DIR"; exit "$rc"' EXIT
+ CONFIG_FILE="$DEPLOY_STAGE_DIR/config.json"
  generate_config
- generate_client_configs "$stage_dir/clients"
+ generate_client_configs "$DEPLOY_STAGE_DIR/clients"
  "$XRAY_BIN" run -test -config "$CONFIG_FILE" || die "Xray 服务端配置校验失败；现有服务未变更"
  # Validate the combined client configuration with the same Xray core before activation.
- "$XRAY_BIN" run -test -config "$stage_dir/clients/client-all.json" || die "Xray 整合客户端配置校验失败；现有服务未变更"
- snapshot_deployment "$backup_dir"
+ "$XRAY_BIN" run -test -config "$DEPLOY_STAGE_DIR/clients/client-all.json" || die "Xray 整合客户端配置校验失败；现有服务未变更"
+ snapshot_deployment "$DEPLOY_BACKUP_DIR"
  SNAPSHOT_READY=1
- [[ -f "$oldunit" ]] && had_unit=1
+ [[ -f "$oldunit" ]] && DEPLOY_HAD_UNIT=1
  systemctl is-enabled --quiet xrayH-ipv6-batch.service && OLD_ENABLED=1 || true
  systemctl is-active --quiet xrayH-ipv6-batch.service && OLD_ACTIVE=1 || true
- activate_deployment "$stage_dir" || die "部署或健康检查失败；正在回滚配置、客户端文件、状态文件和 systemd unit"
+ activate_deployment "$DEPLOY_STAGE_DIR" || die "部署或健康检查失败；正在回滚配置、客户端文件、状态文件和 systemd unit"
  trap - EXIT
- rm -rf "$stage_dir" "$backup_dir"
+ rm -rf "$DEPLOY_STAGE_DIR" "$DEPLOY_BACKUP_DIR"
  CONFIG_FILE="$CONFIG_DIR/config.json"
  local i=0 addr port proto
  printf '\n部署完成：\n'
