@@ -213,6 +213,7 @@ generate_config() {
 
 write_config_and_restart() {
  [[ "$EUID" -eq 0 ]] || { die "请使用 root 运行"; return 1; }
+ [[ "${INBOUND_SECURITY_ACK:-0}" == 1 ]] || { die "公网入站未启用 TLS；请先配置主机/云防火墙来源 IP 白名单，并设置 INBOUND_SECURITY_ACK=1 确认风险"; return 1; }
  command -v jq >/dev/null 2>&1 || { die "缺少 jq"; return 1; }
  command -v ip >/dev/null 2>&1 || { die "缺少 iproute2"; return 1; }
  resolve_xray_bin || return 1
@@ -408,6 +409,12 @@ prompt_and_run() {
  elif [[ "$INBOUND_PROTOCOL" == vmess ]]; then
    read -r -p "客户端 VMess UUID（留空随机生成）: " INBOUND_UUID
    [[ -n "$INBOUND_UUID" ]] || INBOUND_UUID="$(cat /proc/sys/kernel/random/uuid)"
+ fi
+ if [[ "${INBOUND_SECURITY_ACK:-0}" != 1 ]]; then
+   log "安全警告：当前 SOCKS/HTTP/VMess 入站未配置 TLS，账号或 UUID 不能替代传输加密。"
+   read -r -p "请确认已配置主机/云防火墙来源 IP 白名单，并理解无 TLS 风险。输入 YES 继续: " a
+   [[ "$a" == YES ]] || { die "未确认公网入站安全要求，取消部署"; return 1; }
+   INBOUND_SECURITY_ACK=1
  fi
  write_config_and_restart
 }
