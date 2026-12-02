@@ -565,19 +565,19 @@ settings_menu(){
  local old_timeout="$IPV6_PROBE_TIMEOUT" old_total="$IPV6_PROBE_TOTAL_TIMEOUT"
  local value
  printf '\n修改下一次部署使用的参数（不会立即重建当前服务）\n'
- read -r -p "起始端口 [$PORT_BASE]: " value || return 0
+ read -r -p "起始端口 [$PORT_BASE]: " value || { PORT_BASE="$old_port"; PROTOCOLS="$old_protocols"; MAX_INSTANCES="$old_max"; IPV6_PROBE_JOBS="$old_jobs"; IPV6_PROBE_CONNECT_TIMEOUT="$old_connect"; IPV6_PROBE_TIMEOUT="$old_timeout"; IPV6_PROBE_TOTAL_TIMEOUT="$old_total"; return 0; }
  [[ -z "$value" ]] || PORT_BASE="$value"
- read -r -p "协议列表 socks,http,vmess [$PROTOCOLS]: " value || { PORT_BASE="$old_port"; return 0; }
+ read -r -p "协议列表 socks,http,vmess [$PROTOCOLS]: " value || { PORT_BASE="$old_port"; PROTOCOLS="$old_protocols"; MAX_INSTANCES="$old_max"; IPV6_PROBE_JOBS="$old_jobs"; IPV6_PROBE_CONNECT_TIMEOUT="$old_connect"; IPV6_PROBE_TIMEOUT="$old_timeout"; IPV6_PROBE_TOTAL_TIMEOUT="$old_total"; return 0; }
  [[ -z "$value" ]] || PROTOCOLS="$value"
- read -r -p "最大实例数 [$MAX_INSTANCES]: " value || { PORT_BASE="$old_port"; PROTOCOLS="$old_protocols"; return 0; }
+ read -r -p "最大实例数 [$MAX_INSTANCES]: " value || { PORT_BASE="$old_port"; PROTOCOLS="$old_protocols"; MAX_INSTANCES="$old_max"; IPV6_PROBE_JOBS="$old_jobs"; IPV6_PROBE_CONNECT_TIMEOUT="$old_connect"; IPV6_PROBE_TIMEOUT="$old_timeout"; IPV6_PROBE_TOTAL_TIMEOUT="$old_total"; return 0; }
  [[ -z "$value" ]] || MAX_INSTANCES="$value"
- read -r -p "IPv6 并发数 1-64 [$IPV6_PROBE_JOBS]: " value || return 0
+ read -r -p "IPv6 并发数 1-64 [$IPV6_PROBE_JOBS]: " value || { PORT_BASE="$old_port"; PROTOCOLS="$old_protocols"; MAX_INSTANCES="$old_max"; IPV6_PROBE_JOBS="$old_jobs"; IPV6_PROBE_CONNECT_TIMEOUT="$old_connect"; IPV6_PROBE_TIMEOUT="$old_timeout"; IPV6_PROBE_TOTAL_TIMEOUT="$old_total"; return 0; }
  [[ -z "$value" ]] || IPV6_PROBE_JOBS="$value"
- read -r -p "连接超时秒数 [$IPV6_PROBE_CONNECT_TIMEOUT]: " value || return 0
+ read -r -p "连接超时秒数 [$IPV6_PROBE_CONNECT_TIMEOUT]: " value || { PORT_BASE="$old_port"; PROTOCOLS="$old_protocols"; MAX_INSTANCES="$old_max"; IPV6_PROBE_JOBS="$old_jobs"; IPV6_PROBE_CONNECT_TIMEOUT="$old_connect"; IPV6_PROBE_TIMEOUT="$old_timeout"; IPV6_PROBE_TOTAL_TIMEOUT="$old_total"; return 0; }
  [[ -z "$value" ]] || IPV6_PROBE_CONNECT_TIMEOUT="$value"
- read -r -p "单地址检测超时秒数 [$IPV6_PROBE_TIMEOUT]: " value || return 0
+ read -r -p "单地址检测超时秒数 [$IPV6_PROBE_TIMEOUT]: " value || { PORT_BASE="$old_port"; PROTOCOLS="$old_protocols"; MAX_INSTANCES="$old_max"; IPV6_PROBE_JOBS="$old_jobs"; IPV6_PROBE_CONNECT_TIMEOUT="$old_connect"; IPV6_PROBE_TIMEOUT="$old_timeout"; IPV6_PROBE_TOTAL_TIMEOUT="$old_total"; return 0; }
  [[ -z "$value" ]] || IPV6_PROBE_TIMEOUT="$value"
- read -r -p "整批检测等待上限秒数 [$IPV6_PROBE_TOTAL_TIMEOUT]: " value || return 0
+ read -r -p "整批检测等待上限秒数 [$IPV6_PROBE_TOTAL_TIMEOUT]: " value || { PORT_BASE="$old_port"; PROTOCOLS="$old_protocols"; MAX_INSTANCES="$old_max"; IPV6_PROBE_JOBS="$old_jobs"; IPV6_PROBE_CONNECT_TIMEOUT="$old_connect"; IPV6_PROBE_TIMEOUT="$old_timeout"; IPV6_PROBE_TOTAL_TIMEOUT="$old_total"; return 0; }
  [[ -z "$value" ]] || IPV6_PROBE_TOTAL_TIMEOUT="$value"
  if ! ( valid_port "$PORT_BASE" && [[ "$MAX_INSTANCES" =~ ^[1-9][0-9]*$ ]] && validate_protocols && validate_probe_settings && (( 10#$PORT_BASE + 10#$MAX_INSTANCES * ${#VALID_PROTOCOLS[@]} - 1 <= 65535 )) ); then
    PORT_BASE="$old_port"; PROTOCOLS="$old_protocols"; MAX_INSTANCES="$old_max"
@@ -611,7 +611,8 @@ interactive_menu(){
     printf '  5. 查看服务日志\n'
     printf '  6. 查看客户端配置文件\n'
     printf '  7. 查看当前检测参数\n'
-    printf '  8. 命令行帮助\n'
+    printf '  8. 修改并保存部署参数\n'
+    printf '  9. 命令行帮助\n'
     printf '  0. 退出\n'
     printf '====================================================\n'
     read -r -p '请输入菜单编号: ' choice || { printf '\n'; return 0; }
