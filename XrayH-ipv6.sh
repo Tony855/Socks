@@ -7,7 +7,7 @@ CONFIG_DIR="/etc/xrayH-ipv6"
 CONFIG_FILE="$CONFIG_DIR/config.json"
 SERVICE_FILE="/etc/systemd/system/xrayH-ipv6.service"
 LOG_DIR="/var/log/xrayH-ipv6"
-XRAY_BIN="$(printenv XRAY_BIN 2>/dev/null || true)"
+XRAY_BIN="${XRAY_BIN:-}"
 
 log() { printf '[XrayH-ipv6] %s\n' "$*"; }
 die() { log "错误：$*" >&2; return 1; }
