@@ -6,11 +6,10 @@ trap 'rm -rf "$tmp"' EXIT
 XRAYH_BATCH_LIBRARY_ONLY=1 source "$script"
 CONFIG_DIR="$tmp/etc/xrayH-ipv6-batch"
 MANAGER_SETTINGS_FILE="$CONFIG_DIR/manager.env"
+lock_probe() { :; }
 with_manager_lock lock_probe
 chmod 0750 "$CONFIG_DIR"
 chown root:nogroup "$CONFIG_DIR"
-
-lock_probe() { :; }
 with_manager_lock lock_probe
 [[ "$(stat -c '%a' "$CONFIG_DIR/.manager.lock")" == 600 ]]
 
