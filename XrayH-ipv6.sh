@@ -137,7 +137,7 @@ generate_config() {
 write_config_and_restart() {
  [[ "$EUID" -eq 0 ]] || { die "请使用 root 运行"; return 1; }
  require_public_ingress_ack || return 1
- for required in jq ip python3 systemctl install mktemp readlink getent; do
+ for required in jq ip python3 systemctl install mktemp readlink getent id chown chmod touch cp mv rm cat date awk cut grep; do
    command -v "$required" >/dev/null 2>&1 || { die "缺少必要命令：$required"; return 1; }
  done
  getent passwd nobody >/dev/null 2>&1 || { die "系统缺少 nobody 用户，拒绝创建无法启动的服务"; return 1; }
