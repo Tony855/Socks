@@ -1111,7 +1111,9 @@ show_client_files(){
 save_manager_settings(){
  local MANAGER_LOCK_FD
  acquire_manager_lock || return 1
- install -d -o root -g root -m 0700 "$CONFIG_DIR"
+ # Preserve the service-readable config directory mode (root:nogroup 0750).
+ # The settings file itself is private; do not chmod the whole directory 0700.
+ if [[ ! -d "$CONFIG_DIR" ]]; then install -d -o root -g nogroup -m 0750 "$CONFIG_DIR"; fi
  local tmp
  tmp="$(mktemp "$CONFIG_DIR/.manager.env.XXXXXX")" || return 1
  {
