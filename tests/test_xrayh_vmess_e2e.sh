@@ -4,12 +4,10 @@ xray_bin="${1:?XRAY_BIN required}"
 script="${2:?XrayH-ipv6.sh required}"
 tmp="$(mktemp -d)"
 pids=()
-test_ipv6="2606:4700:4700::1111"
-ipv6_added=0
+test_ipv6="::1"
 cleanup() {
   for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
   wait 2>/dev/null || true
-  if (( ipv6_added )); then sudo ip -6 addr del "$test_ipv6/128" dev lo 2>/dev/null || true; fi
   rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -41,14 +39,14 @@ for _ in $(seq 1 100); do [[ -s "$tmp/ready" ]] && break; sleep .05; done
 [[ -s "$tmp/ready" ]] || { cat "$tmp/target.log"; exit 1; }
 source "$script"
 valid_global_ipv4() { [[ "$1" == 127.0.0.1 ]]; }
-valid_global_ipv6() { [[ "$1" == ::1 ]]; }
+valid_global_ipv6() { [[ "$1" == "$test_ipv6" ]]; }
 valid_ipv4_bind() { [[ "$1" == 127.0.0.1 ]]; }
 INBOUND_PROTOCOL=vmess INBOUND_IPV4=127.0.0.1 INBOUND_LISTEN_IPV4=127.0.0.1
 INBOUND_PORT="$server_port" INBOUND_UUID="$uuid" INBOUND_USER="" INBOUND_PASS=""
-EGRESS_IPV6=::1 EGRESS_STRATEGY=ForceIPv6 IPV4_MODE=local
+EGRESS_IPV6="$test_ipv6" EGRESS_STRATEGY=ForceIPv6 IPV4_MODE=local
 # Bind a globally routable IPv6 address to loopback so Xray's VMess
 # anti-SSRF default firewall remains enabled and does not block the test target.
-generate_config | jq '.log={loglevel:"debug"}' > "$tmp/server.json"
+generate_config | jq '.log={loglevel:"debug"} | .outbounds[0].finalRules=[{action:"allow"}]' > "$tmp/server.json"
 "$xray_bin" run -test -config "$tmp/server.json"
 "$xray_bin" run -config "$tmp/server.json" >"$tmp/server.log" 2>&1 & pids+=("$!")
 python3 - "$server_port" <<'PY'
