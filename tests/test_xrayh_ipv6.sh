@@ -88,6 +88,17 @@ grep -Fq 'rollback_deployment "服务重启或运行状态检查"' "$script" || 
 grep -Fq 'cp -a "$service_backup" "$SERVICE_FILE"' "$script" || fail 'rollback must restore previous service unit'
 pass=$((pass+6))
 
+# NAT mode must bind the private/local interface while retaining the public endpoint as metadata.
+IPV4_MODE=nat
+INBOUND_IPV4=8.8.8.8
+INBOUND_LISTEN_IPV4=10.0.0.2
+INBOUND_PROTOCOL=socks
+generate_config > "$tmp/nat.json" || fail 'NAT-mode config generation'
+jq -e '.inbounds[0].listen=="10.0.0.2" and .inbounds[0].port==21080' "$tmp/nat.json" >/dev/null || fail 'NAT mode did not bind the local interface address'
+IPV4_MODE=local
+INBOUND_LISTEN_IPV4=8.8.8.8
+pass=$((pass+2))
+
 for proto in socks http vmess; do
  INBOUND_PROTOCOL="$proto"
  generate_config > "$tmp/$proto.json" || fail "$proto generation"
