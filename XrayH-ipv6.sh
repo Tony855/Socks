@@ -149,12 +149,12 @@ check_xray_egress() {
   if ! python3 - "$curl_config" "$INBOUND_USER" "$INBOUND_PASS" <<'PY'
 import sys
 path,user,password=sys.argv[1:]
-if any(c in user+password for c in "\\r\\n"):
+if any(c in user+password for c in "\r\n"):
  print("代理凭据不能包含换行符",file=sys.stderr); sys.exit(1)
 def quote(value):
- return '"' + value.replace("\\\\","\\\\\\\\").replace('"','\\\\"') + '"'
+ return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
 with open(path,"w",encoding="utf-8") as f:
- f.write("proxy-user = " + quote(user+":"+password) + "\\n")
+ f.write("proxy-user = " + quote(user+":"+password) + "\n")
 PY
   then
     rm -f "$curl_config"
