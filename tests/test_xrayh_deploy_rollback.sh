@@ -71,6 +71,10 @@ check_xray_listener() {
   printf 'listener-check\\n' >> "$SYSTEMCTL_CALL_LOG"
   [[ "${FAIL_XRAY_LISTENER:-0}" != 1 ]]
 }
+check_xray_egress() {
+  printf 'egress-check\\n' >> "$SYSTEMCTL_CALL_LOG"
+  [[ "${FAIL_XRAY_EGRESS:-0}" != 1 ]]
+}
 INBOUND_PROTOCOL=socks
 INBOUND_IPV4=8.8.8.8
 INBOUND_PORT=21080
@@ -262,6 +266,21 @@ grep -Fxq 'old-service' "$SERVICE_FILE" || { echo 'FAIL: listener failure did no
 grep -Fq 'systemd active 但本地 TCP 监听不可用' "$tmp/listener-failure.log" || { echo 'FAIL: listener failure reason was not reported' >&2; cat "$tmp/listener-failure.log" >&2; exit 1; }
 echo 'PASS: listener health failure triggered rollback and restored prior deployment'
 unset FAIL_XRAY_LISTENER
+
+# An IPv6 egress failure must also restore the prior deployment.
+unset FAIL_SYSTEMCTL_ENABLE FAIL_SYSTEMCTL_DAEMON_RELOAD FAIL_SYSTEMCTL_RESTART
+export FAIL_XRAY_EGRESS=1
+printf 'old-config\\n' > "$CONFIG_FILE"
+printf 'old-service\\n' > "$SERVICE_FILE"
+if write_config_and_restart > "$tmp/egress-failure.log" 2>&1; then
+  echo 'FAIL: deployment unexpectedly succeeded when IPv6 egress verification failed' >&2
+  exit 1
+fi
+grep -Fxq 'old-config' "$CONFIG_FILE" || { echo 'FAIL: egress failure did not restore old config' >&2; exit 1; }
+grep -Fxq 'old-service' "$SERVICE_FILE" || { echo 'FAIL: egress failure did not restore old service' >&2; exit 1; }
+grep -Fq 'IPv6 代理端到端出口验证失败' "$tmp/egress-failure.log" || { echo 'FAIL: egress failure reason was not reported' >&2; exit 1; }
+echo 'PASS: IPv6 egress failure triggered rollback and restored prior deployment'
+unset FAIL_XRAY_EGRESS
 
 # First-install failure must remove candidate files because no previous deployment exists.
 unset FAIL_SYSTEMCTL_RESTART
