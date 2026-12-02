@@ -194,7 +194,13 @@ UNIT
  # candidate unit/config installed after daemon-reload, enable, or restart errors.
  rollback_deployment() {
    local reason="$1" rollback_failed=0
-   log "部署失败（$reason），开始恢复旧配置和服务文件"
+   log "部署失败（$reason），先停止候选服务，再恢复旧配置和服务文件"
+   if ! systemctl stop xrayH-ipv6.service; then
+     if systemctl is-active --quiet xrayH-ipv6.service; then
+       log "错误：无法停止候选服务，回滚状态不可信"
+       rollback_failed=1
+     fi
+   fi
    if [[ -n "$backup" ]]; then
      if ! cp -a "$backup" "$CONFIG_FILE"; then
        log "错误：恢复旧配置失败：$CONFIG_FILE"
