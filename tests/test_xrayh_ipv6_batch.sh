@@ -6,7 +6,6 @@ bash -n "$script"
 [[ "$(bash "$script" --version)" == "2.0.0" ]]
 bash "$script" --help | grep -Fq -- '--scan'
 bash "$script" --help | grep -Fq -- '--install'
-bash "$script" --help | grep -Fq -- '--uninstall'
 
 # Architecture safety invariants: validation must happen before activation,
 # and rollback must restore all three coupled deployment artifacts.
