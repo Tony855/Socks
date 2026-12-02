@@ -41,7 +41,7 @@ XrayH IPv6 Batch 2.2.0
 所有客户端连接同一公网 IPv4，使用不同端口选择不同 IPv6 出口。
 
 用法：
-  sudo ./XrayH-ipv6-batch.sh [--scan|--install|--status|--help]
+  sudo ./XrayH-ipv6-batch.sh [--menu|--scan|--install|--status|--help]
 
 可选环境变量：
   PUBLIC_IPV4       客户端连接的公网 IPv4（自动探测失败时必填）
@@ -491,9 +491,89 @@ status(){
  else log "尚无部署状态文件"; fi
  systemctl --no-pager --full status xrayH-ipv6-batch.service 2>&1 | sed -n '1,18p' || true
 }
+
+service_menu(){
+  need_root
+  while true; do
+    printf '\n========== XrayH 服务管理 ==========\n'
+    printf '  1. 启动服务\n  2. 停止服务\n  3. 重启服务\n  4. 查看服务状态\n  0. 返回主菜单\n'
+    read -r -p '请选择: ' choice || return 0
+    case "$choice" in
+      1) systemctl start xrayH-ipv6-batch.service ;;
+      2) systemctl stop xrayH-ipv6-batch.service ;;
+      3) systemctl restart xrayH-ipv6-batch.service ;;
+      4) systemctl --no-pager --full status xrayH-ipv6-batch.service || true ;;
+      0) return 0 ;;
+      *) log "无效选项" ;;
+    esac
+  done
+}
+show_client_files(){
+  if [[ ! -d "$CLIENT_CONFIG_DIR" ]]; then
+    log "客户端配置目录不存在，请先完成安装"
+    return 0
+  fi
+  printf '\n客户端配置文件（不显示认证内容）：\n'
+  find "$CLIENT_CONFIG_DIR" -maxdepth 1 -type f \( -name 'client-*.json' -o -name 'client-all.json' \) \
+    -printf '%f\t%k KB\t权限 %m\n' | sort
+  printf '\n目录：%s\n' "$CLIENT_CONFIG_DIR"
+}
+show_logs(){
+  need_root
+  command -v journalctl >/dev/null 2>&1 || die "缺少 journalctl"
+  printf '\n最近 80 行服务日志：\n'
+  journalctl -u xrayH-ipv6-batch.service -n 80 --no-pager || true
+}
+interactive_menu(){
+  need_root
+  while true; do
+    printf '\n'
+    printf '====================================================\n'
+    printf '       XrayH IPv6 多出口一键安装 / 管理面板\n'
+    printf '====================================================\n'
+    printf '  版本：%s    默认 IPv6 检测并发：%s\n' "$VERSION" "$IPV6_PROBE_JOBS"
+    printf '----------------------------------------------------\n'
+    printf '  1. 一键安装 / 初始化\n'
+    printf '  2. 扫描并检测 IPv6 出口\n'
+    printf '  3. 查看部署实例和运行状态\n'
+    printf '  4. 服务启停 / 重启管理\n'
+    printf '  5. 查看服务日志\n'
+    printf '  6. 查看客户端配置文件\n'
+    printf '  7. 查看当前检测参数\n'
+    printf '  8. 命令行帮助\n'
+    printf '  0. 退出\n'
+    printf '====================================================\n'
+    read -r -p '请输入菜单编号: ' choice || { printf '\n'; return 0; }
+    case "$choice" in
+      1) install_all ;;
+      2)
+        deps
+        validate_protocols
+        [[ -n "$PUBLIC_IPV4" ]] || PUBLIC_IPV4="$(discover_public_ipv4 || true)"
+        is_global4 "$PUBLIC_IPV4" || { log "无法自动确定公网 IPv4"; continue; }
+        valid_port "$PORT_BASE" || { log "PORT_BASE 无效"; continue; }
+        scan
+        ;;
+      3) status ;;
+      4) service_menu ;;
+      5) show_logs ;;
+      6) show_client_files ;;
+      7)
+        printf '\nIPv6 并发检测数：%s\n连接超时：%s 秒\n单地址超时：%s 秒\n整批等待上限：%s 秒\n最大实例数：%s\n起始端口：%s\n协议：%s\n' \
+          "$IPV6_PROBE_JOBS" "$IPV6_PROBE_CONNECT_TIMEOUT" "$IPV6_PROBE_TIMEOUT" \
+          "$IPV6_PROBE_TOTAL_TIMEOUT" "$MAX_INSTANCES" "$PORT_BASE" "$PROTOCOLS"
+        ;;
+      8) usage ;;
+      0) return 0 ;;
+      *) log "无效选项，请重新选择" ;;
+    esac
+  done
+}
+
 if [[ "${XRAYH_BATCH_LIBRARY_ONLY:-0}" != 1 ]]; then
-case "${1:---install}" in
+case "${1:---menu}" in
  --help|-h) usage ;;
+ --menu) [[ -t 0 ]] || die "--menu 需要交互式终端"; interactive_menu ;;
  --version|-v) echo "$VERSION" ;;
  --scan) need_root; deps; validate_protocols; [[ -n "$PUBLIC_IPV4" ]] || PUBLIC_IPV4="$(discover_public_ipv4 || true)"; is_global4 "$PUBLIC_IPV4" || die "无法自动确定公网 IPv4，请设置 PUBLIC_IPV4"; valid_port "$PORT_BASE" || die "PORT_BASE 无效"; scan ;;
  --install) install_all ;;
