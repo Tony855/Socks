@@ -102,7 +102,7 @@ while (($#)); do
 done
 [[ -f "$config" ]] || exit 2
 grep -Fq 'proxy-user = "test-user:test-pass"' "$config" || exit 3
-printf '%s\n' "\${MOCK_EGRESS_IP:-2001:4860:4860::8888}"
+printf '%s\n' "${MOCK_EGRESS_IP:-2001:4860:4860::8888}"
 CURL
 chmod +x "$tmp/bin/curl"
 PATH="$tmp/bin:$PATH"
