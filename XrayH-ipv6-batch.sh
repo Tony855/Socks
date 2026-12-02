@@ -126,6 +126,7 @@ PY
  mapfile -t CANDIDATES < <(printf '%s\n' "${CANDIDATES[@]}" | awk 'NF && !seen[$0]++')
 }
 validate_probe_settings(){
+ [[ "$MAX_INSTANCES" =~ ^[1-9][0-9]*$ ]] || die "MAX_INSTANCES 必须为正整数"
  [[ "$IPV6_PROBE_JOBS" =~ ^[1-9][0-9]*$ ]] && (( 10#$IPV6_PROBE_JOBS <= 64 )) || die "IPV6_PROBE_JOBS 必须为 1-64"
  [[ "$IPV6_PROBE_CONNECT_TIMEOUT" =~ ^[1-9][0-9]*$ ]] && (( 10#$IPV6_PROBE_CONNECT_TIMEOUT <= 10 )) || die "IPV6_PROBE_CONNECT_TIMEOUT 必须为 1-10 秒"
  [[ "$IPV6_PROBE_TIMEOUT" =~ ^[1-9][0-9]*$ ]] && (( 10#$IPV6_PROBE_TIMEOUT <= 20 )) || die "IPV6_PROBE_TIMEOUT 必须为 1-20 秒"
@@ -160,7 +161,7 @@ def probe(addr):
         return False, "没有可用 IPv6 路由"
     try:
         result = subprocess.run(
-            ["curl", "-6fsS", "--interface", addr,
+            ["curl", "-6fsS", "--noproxy", "*", "--interface", addr,
              "--connect-timeout", str(connect_timeout),
              "--max-time", str(probe_timeout), "--retry", "0",
              "https://api64.ipify.org"],
