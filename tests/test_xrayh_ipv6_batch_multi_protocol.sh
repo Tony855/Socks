@@ -39,6 +39,13 @@ for i,proto in enumerate(expected):
     rule=cfg["routing"]["rules"][i]
     assert inbound["protocol"]==proto
     assert inbound["port"]==21080+i
+    if proto=="socks":
+        assert inbound["settings"]["accounts"]==[{"user":"ci-user","pass":"ci-password"}]
+        assert inbound["settings"]["udp"] is False
+    elif proto=="http":
+        assert inbound["settings"]["accounts"]==[{"user":"ci-user","pass":"ci-password"}]
+    else:
+        assert inbound["settings"]["clients"]==[{"id":"11111111-1111-4111-8111-111111111111","alterId":0}]
     assert outbound["sendThrough"]==("2001:4860:4860::8888" if i<3 else "2606:4700:4700::1111")
     assert rule["inboundTag"]==[inbound["tag"]]
     assert rule["outboundTag"]==outbound["tag"]
