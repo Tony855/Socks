@@ -87,7 +87,7 @@ is_local_ipv6() {
 }
 preflight_dependencies() {
  local dependency
- for dependency in jq ip python3 systemctl id install mktemp cp mv chown chmod touch date; do
+ for dependency in jq ip python3 systemctl id install mktemp cp mv chown chmod touch date curl; do
    command -v "$dependency" >/dev/null 2>&1 || { die "缺少必要依赖：$dependency"; return 1; }
  done
  id -u nobody >/dev/null 2>&1 || { die "系统缺少 nobody 用户，拒绝创建低权限服务"; return 1; }
@@ -125,6 +125,44 @@ sys.exit(1)
 PY
 }
 
+check_xray_egress() {
+  local proxy_url actual
+  case "$INBOUND_PROTOCOL" in
+    socks)
+      proxy_url="socks5h://${INBOUND_LISTEN_IPV4:-$INBOUND_IPV4}:$INBOUND_PORT"
+      ;;
+    http)
+      proxy_url="http://${INBOUND_LISTEN_IPV4:-$INBOUND_IPV4}:$INBOUND_PORT"
+      ;;
+    vmess)
+      log "提示：VMess 端到端出口验证需要 VMess 客户端；已完成服务与监听检查，跳过自动代理请求"
+      return 0
+      ;;
+    *)
+      die "无法对未知入站协议执行出口验证"
+      return 1
+      ;;
+  esac
+  command -v curl >/dev/null 2>&1 || { die "缺少 curl，无法执行 IPv6 代理出口验证"; return 1; }
+  actual="$(curl --silent --show-error --fail --max-time "${XRAY_EGRESS_TIMEOUT:-15}" \
+    --proxy "$proxy_url" --proxy-user "$INBOUND_USER:$INBOUND_PASS" \
+    https://api64.ipify.org 2>/dev/null)" || {
+      die "通过代理访问 IPv6 出口检测服务失败"
+      return 1
+    }
+  python3 - "$actual" "$EGRESS_IPV6" <<'PY'
+import ipaddress,sys
+try:
+ actual=ipaddress.ip_address(sys.argv[1].strip())
+ expected=ipaddress.ip_address(sys.argv[2].strip())
+ assert actual.version == 6, "proxy egress is not IPv6"
+ assert actual == expected, f"observed {actual}, expected {expected}"
+except Exception as exc:
+ print(f"IPv6 代理出口验证失败：{exc}",file=sys.stderr)
+ sys.exit(1)
+PY
+  log "IPv6 代理出口验证通过：$actual"
+}
 generate_config() {
  local proto="$INBOUND_PROTOCOL" listen="${INBOUND_LISTEN_IPV4:-$INBOUND_IPV4}" port="$INBOUND_PORT" strategy="${EGRESS_STRATEGY:-ForceIPv6}" mode="${IPV4_MODE:-local}"
  case "$proto" in socks|http|vmess) ;; *) die "本地入站只支持 socks/http/vmess"; return 1 ;; esac
@@ -309,6 +347,10 @@ UNIT
  fi
  if ! check_xray_listener; then
    rollback_deployment "systemd active 但本地 TCP 监听不可用"
+   return 1
+ fi
+ if ! check_xray_egress; then
+   rollback_deployment "IPv6 代理端到端出口验证失败"
    return 1
  fi
  [[ -n "$service_backup" ]] && rm -f "$service_backup"
