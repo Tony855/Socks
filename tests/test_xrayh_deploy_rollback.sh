@@ -5,6 +5,16 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 source "$script"
 
+# Public plaintext listeners require an explicit acknowledgement in non-interactive runs.
+unset INBOUND_ALLOW_INSECURE_PUBLIC
+if require_public_ingress_ack </dev/null >/dev/null 2>&1; then
+  echo 'FAIL: non-interactive plaintext ingress passed without acknowledgement' >&2
+  exit 1
+fi
+INBOUND_ALLOW_INSECURE_PUBLIC=1
+require_public_ingress_ack || { echo 'FAIL: explicit plaintext ingress acknowledgement was rejected' >&2; exit 1; }
+export INBOUND_ALLOW_INSECURE_PUBLIC
+
 # Run the actual deployment function against temporary paths and mocked systemd.
 CONFIG_DIR="$tmp/etc/xrayH-ipv6"
 CONFIG_FILE="$CONFIG_DIR/config.json"
