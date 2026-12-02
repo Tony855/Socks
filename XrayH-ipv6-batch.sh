@@ -248,9 +248,9 @@ UNIT
  mv -f "$config_tmp" "$CONFIG_DIR/config.json" || return 1
  mv -f "$state_tmp" "$STATE_FILE" || return 1
  rm -rf "$CLIENT_CONFIG_DIR.old.${BASHPID}"
- if [[ -d "$CLIENT_CONFIG_DIR" ]]; then mv "$CLIENT_CONFIG_DIR" "$CLIENT_CONFIG_DIR.old.$" || return 1; fi
+ if [[ -d "$CLIENT_CONFIG_DIR" ]]; then mv "$CLIENT_CONFIG_DIR" "$CLIENT_CONFIG_DIR.old.${BASHPID}" || return 1; fi
  mv "$clients_tmp" "$CLIENT_CONFIG_DIR" || return 1
- rm -rf "$CLIENT_CONFIG_DIR.old.$"
+ rm -rf "$CLIENT_CONFIG_DIR.old.${BASHPID}"
  mv -f "$unit_tmp" "$SERVICE_FILE" || return 1
  systemctl daemon-reload || return 1
  systemctl enable xrayH-ipv6-batch.service || return 1
