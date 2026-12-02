@@ -238,6 +238,7 @@ printf 'old-service\n' > "$SERVICE_FILE"
 
 # Inject enable failure; deployment must fail and restore both previous files.
 export FAIL_SYSTEMCTL_ENABLE=1
+touch "$SYSTEMCTL_ACTIVE_MARKER" "$SYSTEMCTL_ENABLED_MARKER"
 if write_config_and_restart; then
   echo 'FAIL: deployment unexpectedly succeeded when systemctl enable failed' >&2
   exit 1
@@ -252,6 +253,7 @@ echo 'PASS: mocked systemd enable failure restored prior config and service unit
 # Inject daemon-reload failure and confirm the candidate files are rolled back.
 unset FAIL_SYSTEMCTL_ENABLE
 export FAIL_SYSTEMCTL_DAEMON_RELOAD=1
+touch "$SYSTEMCTL_ACTIVE_MARKER" "$SYSTEMCTL_ENABLED_MARKER"
 printf 'old-config\n' > "$CONFIG_FILE"
 printf 'old-service\n' > "$SERVICE_FILE"
 if write_config_and_restart; then
@@ -265,6 +267,7 @@ echo 'PASS: mocked daemon-reload failure restored prior config and service unit'
 # Inject restart failure and confirm the old config and unit are restored.
 unset FAIL_SYSTEMCTL_DAEMON_RELOAD
 export FAIL_SYSTEMCTL_RESTART=1
+touch "$SYSTEMCTL_ACTIVE_MARKER" "$SYSTEMCTL_ENABLED_MARKER"
 printf 'old-config\n' > "$CONFIG_FILE"
 printf 'old-service\n' > "$SERVICE_FILE"
 if write_config_and_restart > "$tmp/rollback-failure.log" 2>&1; then
@@ -279,6 +282,7 @@ echo 'PASS: mocked restart failure restored prior files and reported incomplete 
 # systemd can report active while the application listener is unavailable.
 # The listener health failure must trigger rollback and preserve the previous deployment.
 unset FAIL_SYSTEMCTL_ENABLE FAIL_SYSTEMCTL_DAEMON_RELOAD FAIL_SYSTEMCTL_RESTART
+touch "$SYSTEMCTL_ACTIVE_MARKER" "$SYSTEMCTL_ENABLED_MARKER"
 export FAIL_XRAY_LISTENER=1
 printf 'old-config\n' > "$CONFIG_FILE"
 printf 'old-service\n' > "$SERVICE_FILE"
