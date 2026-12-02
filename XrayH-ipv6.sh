@@ -87,7 +87,7 @@ is_local_ipv6() {
 }
 preflight_dependencies() {
  local dependency
- for dependency in jq ip python3 systemctl id install mktemp cp mv chown chmod touch date curl awk cut grep; do
+ for dependency in jq ip python3 systemctl id install mktemp cp mv chown chmod touch date curl awk cut grep cat rm; do
    command -v "$dependency" >/dev/null 2>&1 || { die "缺少必要依赖：$dependency"; return 1; }
  done
  id -u nobody >/dev/null 2>&1 || { die "系统缺少 nobody 用户，拒绝创建低权限服务"; return 1; }
@@ -98,7 +98,10 @@ validate_xray_path() {
  [[ "$XRAY_BIN" =~ ^/[A-Za-z0-9_./+-]+$ ]] || { die "Xray 二进制路径包含不允许的字符"; return 1; }
 }
 resolve_xray_bin() {
- if [[ -n "$XRAY_BIN" && -x "$XRAY_BIN" ]]; then return 0; fi
+ if [[ -n "$XRAY_BIN" ]]; then
+   [[ -x "$XRAY_BIN" ]] || { die "指定的 Xray 二进制不存在或不可执行：$XRAY_BIN"; return 1; }
+   return 0
+ fi
  for candidate in /usr/local/bin/xrayL /usr/local/bin/xray "$(command -v xray 2>/dev/null || true)"; do
    if [[ -n "$candidate" && -x "$candidate" ]]; then XRAY_BIN="$candidate"; return 0; fi
  done
