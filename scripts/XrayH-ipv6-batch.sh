@@ -93,9 +93,24 @@ XrayH IPv6 Batch 2.6.0
 EOF
 }
 need_root(){ [[ $EUID -eq 0 ]] || die "请使用 root 运行"; }
+
+# The caller declares MANAGER_LOCK_FD locally; Bash closes that descriptor
+# when the caller returns, including early returns from interactive actions.
+acquire_manager_lock(){
+  local lock_file="$CONFIG_DIR/.manager.lock"
+  command -v flock >/dev/null 2>&1 || { log "缺少 flock（util-linux），拒绝执行并发配置变更"; return 1; }
+  if [[ ! -d "$CONFIG_DIR" ]]; then mkdir -p -m 0750 -- "$CONFIG_DIR" || { log "无法创建配置目录"; return 1; }; fi
+  [[ ! -L "$CONFIG_DIR" && ! -L "$lock_file" ]] || { log "配置目录或管理锁是符号链接，拒绝操作"; return 1; }
+  exec {MANAGER_LOCK_FD}> "$lock_file" || { log "无法打开管理锁文件"; return 1; }
+  chmod 0600 "$lock_file" || { log "无法保护管理锁文件权限"; return 1; }
+  if ! flock -n "$MANAGER_LOCK_FD"; then
+    log "另一个 XrayH 配置变更操作正在执行，请稍后重试"
+    return 1
+  fi
+}
 deps(){
  local x
- for x in ip python3 curl systemctl install mktemp awk sed grep cut chmod chown cp mv; do
+ for x in ip python3 curl systemctl install mktemp awk sed grep cut chmod chown cp mv flock; do
    command -v "$x" >/dev/null 2>&1 || die "缺少依赖：$x"
  done
 }
@@ -151,7 +166,7 @@ resolve_xray(){
 }
 ensure_system_dependencies(){
  local missing=0 x
- for x in ip python3 curl systemctl install mktemp awk sed grep cut chmod chown cp mv \
+ for x in ip python3 curl systemctl install mktemp awk sed grep cut chmod chown cp mv flock \
           unzip sha256sum find sort head; do
    command -v "$x" >/dev/null 2>&1 || missing=1
  done
@@ -163,7 +178,7 @@ ensure_system_dependencies(){
  DEBIAN_FRONTEND=noninteractive apt-get install -y \
    iproute2 python3 curl unzip ca-certificates coreutils gawk sed grep findutils util-linux systemd \
    || die "系统依赖安装失败"
- for x in ip python3 curl systemctl install mktemp awk sed grep cut chmod chown cp mv \
+ for x in ip python3 curl systemctl install mktemp awk sed grep cut chmod chown cp mv flock \
           unzip sha256sum find sort head; do
    command -v "$x" >/dev/null 2>&1 || die "依赖安装后仍缺少命令：$x"
  done
@@ -534,6 +549,8 @@ show_plan(){
 install_all(){
  need_root
  ensure_system_dependencies
+ local MANAGER_LOCK_FD
+ acquire_manager_lock || return 1
  preflight_install
  log "安全提示：SOCKS/HTTP 入站使用账号密码认证，VMess 使用 UUID 认证；这些认证均不提供传输加密，建议在主机防火墙和云安全组限制可信客户端来源 IP。安装器不会修改现有防火墙规则。"
  discover_pool
@@ -581,6 +598,8 @@ install_all(){
 
 rotate_credentials(){
   need_root
+  local MANAGER_LOCK_FD
+  acquire_manager_lock || return 1
   local selection="${1:-all}"
   [[ -s "$CONFIG_FILE" && -s "$STATE_FILE" && -d "$CLIENT_CONFIG_DIR" ]] || { log "未找到完整部署配置；请先完成安装"; return 1; }
   resolve_xray
@@ -758,6 +777,8 @@ credentials_menu(){
 
 instance_lifecycle(){
   need_root
+  local MANAGER_LOCK_FD
+  acquire_manager_lock || return 1
   local action="$1" instance="$2" stage backup had_unit=0 file
   [[ "$action" == enable || "$action" == disable || "$action" == delete ]] || { log "实例操作无效"; return 1; }
   [[ "$instance" =~ ^[1-9][0-9]{0,2}$ ]] || { log "实例序号必须为 1-999 的正整数"; return 1; }
@@ -954,6 +975,8 @@ service_menu(){
 
 regenerate_client_configs(){
   need_root
+  local MANAGER_LOCK_FD
+  acquire_manager_lock || return 1
   [[ -s "$CONFIG_FILE" && -s "$STATE_FILE" && -d "$CLIENT_CONFIG_DIR" ]] || { log "当前没有完整客户端配置，无法重新生成"; return 1; }
   resolve_xray
   local stage backup file
@@ -1031,6 +1054,8 @@ PY
 }
 export_client_config(){
   need_root
+  local MANAGER_LOCK_FD
+  acquire_manager_lock || return 1
   [[ -d "$CLIENT_CONFIG_DIR" ]] || { log "客户端配置目录不存在"; return 1; }
   local choice source destination answer
   choice=""
@@ -1084,6 +1109,8 @@ show_client_files(){
   printf '\n目录：%s\n' "$CLIENT_CONFIG_DIR"
 }
 save_manager_settings(){
+ local MANAGER_LOCK_FD
+ acquire_manager_lock || return 1
  install -d -o root -g root -m 0700 "$CONFIG_DIR"
  local tmp
  tmp="$(mktemp "$CONFIG_DIR/.manager.env.XXXXXX")" || return 1
