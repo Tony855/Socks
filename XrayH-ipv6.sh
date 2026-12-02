@@ -253,7 +253,7 @@ write_config_and_restart() {
    die "创建临时服务文件失败；现有配置未改动"
    return 1
  fi
- cat > "$service_temp" <<UNIT
+ if ! cat > "$service_temp" <<UNIT
 [Unit]
 Description=XrayH IPv4 inbound to direct IPv6 egress
 Wants=network-online.target
@@ -274,6 +274,13 @@ ReadWritePaths=$LOG_DIR
 [Install]
 WantedBy=multi-user.target
 UNIT
+ then
+   rm -f "$temp" "$service_temp"
+   [[ -n "$service_backup" ]] && rm -f "$service_backup"
+   [[ -n "$backup" ]] && rm -f "$backup"
+   die "写入临时 systemd 服务文件失败；现有部署未改动"
+   return 1
+ fi
  if ! chmod 0644 "$service_temp" || ! chown root:root "$service_temp"; then
    rm -f "$temp" "$service_temp"
    [[ -n "$service_backup" ]] && rm -f "$service_backup"
@@ -281,7 +288,13 @@ UNIT
    die "设置临时服务文件权限或所有权失败；现有配置未改动"
    return 1
  fi
- mv -f "$temp" "$CONFIG_FILE"
+ if ! mv -f "$temp" "$CONFIG_FILE"; then
+   rm -f "$temp" "$service_temp"
+   [[ -n "$service_backup" ]] && rm -f "$service_backup"
+   [[ -n "$backup" ]] && rm -f "$backup"
+   die "替换配置文件失败；现有部署未改动"
+   return 1
+ fi
  if ! mv -f "$service_temp" "$SERVICE_FILE"; then
    local restore_failed=0
    log "错误：替换服务文件失败，开始恢复配置文件"
