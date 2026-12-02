@@ -55,6 +55,6 @@ jobs:
         shell: bash
         run: |
           test -x /tmp/xray-core
-          XRAY_BIN=/tmp/xray-core bash tests/test_xrayh_ipv6.sh XrayH-ipv6.sh
+          bash tests/test_xrayh_ipv6.sh XrayH-ipv6.sh /tmp/xray-core
       - name: XrayH mocked deployment rollback integration test
         run: sudo bash tests/test_xrayh_deploy_rollback.sh "$GITHUB_WORKSPACE/XrayH-ipv6.sh"
