@@ -118,6 +118,19 @@ INBOUND_PASS='p@ss:/?#'
 INBOUND_LISTEN_IPV4=8.8.8.8
 pass=$((pass+2))
 
+# Verify the optional IPv6-preferred strategy remains distinct from strict IPv6-only mode.
+EGRESS_STRATEGY=UseIPv6
+INBOUND_PROTOCOL=socks
+generate_config > "$tmp/use-ipv6.json" || fail 'UseIPv6 config generation'
+jq -e '.outbounds[0].targetStrategy=="UseIPv6"' "$tmp/use-ipv6.json" >/dev/null || fail 'UseIPv6 strategy was not emitted'
+EGRESS_STRATEGY=ForceIPv6
+if EGRESS_STRATEGY=Invalid generate_config >/dev/null 2>&1; then fail 'unsupported IPv6 strategy accepted'; fi
+pass=$((pass+2))
+
+if bash "$script" --generate-test > "$tmp/generate-test.err" 2>&1; then fail '--generate-test accepted missing environment inputs'; fi
+grep -Fq -- '--generate-test 缺少环境变量' "$tmp/generate-test.err" || fail '--generate-test did not explain missing inputs'
+pass=$((pass+1))
+
 # NAT mode must bind the private/local interface while retaining the public endpoint as metadata.
 IPV4_MODE=nat
 INBOUND_IPV4=8.8.8.8
