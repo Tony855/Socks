@@ -4,7 +4,7 @@
 set -Eeuo pipefail
 umask 077
 
-VERSION="1.0.0"
+VERSION="2.0.0"
 CONFIG_DIR="/etc/xrayH-ipv6-batch"
 CONFIG_FILE="$CONFIG_DIR/config.json"
 SERVICE_FILE="/etc/systemd/system/xrayH-ipv6-batch.service"
@@ -21,6 +21,7 @@ EGRESS_STRATEGY="${EGRESS_STRATEGY:-ForceIPv6}"
 MAX_INSTANCES="${MAX_INSTANCES:-256}"
 SECURITY_ACK="${INBOUND_SECURITY_ACK:-0}"
 OLD_ENABLED=0
+OLD_ACTIVE=0
 CANDIDATES=()
 VALIDATED=()
 
@@ -28,7 +29,7 @@ log(){ printf '[XrayH-batch] %s\n' "$*"; }
 die(){ log "错误：$*" >&2; exit 1; }
 usage(){
 cat <<'EOF'
-XrayH IPv6 Batch 1.0.0
+XrayH IPv6 Batch 2.0.0
 自动读取网卡全部可用公网 IPv6：每个 IPv6 对应一个独立入站端口。
 所有客户端连接同一公网 IPv4，使用不同端口选择不同 IPv6 出口。
 
@@ -54,7 +55,7 @@ EOF
 need_root(){ [[ $EUID -eq 0 ]] || die "请使用 root 运行"; }
 deps(){
  local x
- for x in ip python3 jq curl systemctl install mktemp awk sed grep cut chmod chown cp mv; do
+ for x in ip python3 curl systemctl install mktemp awk sed grep cut chmod chown cp mv; do
    command -v "$x" >/dev/null 2>&1 || die "缺少依赖：$x"
  done
 }
@@ -195,14 +196,15 @@ restore_deployment(){
  if (( had_unit )); then
    if (( OLD_ENABLED )); then systemctl enable xrayH-ipv6-batch.service >/dev/null 2>&1 || true
    else systemctl disable xrayH-ipv6-batch.service >/dev/null 2>&1 || true; fi
-   systemctl restart xrayH-ipv6-batch.service || true
+   if (( OLD_ACTIVE )); then systemctl restart xrayH-ipv6-batch.service || true
+   else systemctl stop xrayH-ipv6-batch.service >/dev/null 2>&1 || true; fi
  else systemctl disable xrayH-ipv6-batch.service >/dev/null 2>&1 || true; fi
 }
 activate_deployment(){
- local stage_dir="$1"
- install -o root -g nogroup -m 0640 "$stage_dir/config.json" "$CONFIG_DIR/config.json"
- install -o root -g root -m 0600 "$stage_dir/config.json.instances" "$STATE_FILE"
- cat > "$SERVICE_FILE" <<UNIT
+ local stage_dir="$1" config_tmp="$CONFIG_DIR/.config.new.$$" state_tmp="$CONFIG_DIR/.instances.new.$$" unit_tmp="$SERVICE_FILE.tmp.$$"
+ install -o root -g nogroup -m 0640 "$stage_dir/config.json" "$config_tmp" || return 1
+ install -o root -g root -m 0600 "$stage_dir/config.json.instances" "$state_tmp" || return 1
+ cat > "$unit_tmp" <<UNIT || return 1
 [Unit]
 Description=XrayH IPv4 ingress to automatic IPv6 pool
 Wants=network-online.target
@@ -223,12 +225,15 @@ ReadWritePaths=$LOG_DIR
 [Install]
 WantedBy=multi-user.target
 UNIT
- chmod 0644 "$SERVICE_FILE"
- systemctl daemon-reload
- systemctl enable xrayH-ipv6-batch.service
- systemctl restart xrayH-ipv6-batch.service
- systemctl is-active --quiet xrayH-ipv6-batch.service
- "$XRAY_BIN" run -test -config "$CONFIG_DIR/config.json"
+ chmod 0644 "$unit_tmp" || return 1
+ mv -f "$config_tmp" "$CONFIG_DIR/config.json" || return 1
+ mv -f "$state_tmp" "$STATE_FILE" || return 1
+ mv -f "$unit_tmp" "$SERVICE_FILE" || return 1
+ systemctl daemon-reload || return 1
+ systemctl enable xrayH-ipv6-batch.service || return 1
+ systemctl restart xrayH-ipv6-batch.service || return 1
+ systemctl is-active --quiet xrayH-ipv6-batch.service || return 1
+ "$XRAY_BIN" run -test -config "$CONFIG_DIR/config.json" || return 1
 }
 install_all(){
  need_root
@@ -253,6 +258,7 @@ install_all(){
  snapshot_deployment "$backup_dir"
  [[ -f "$oldunit" ]] && had_unit=1
  systemctl is-enabled --quiet xrayH-ipv6-batch.service && OLD_ENABLED=1 || true
+ systemctl is-active --quiet xrayH-ipv6-batch.service && OLD_ACTIVE=1 || true
  activate_deployment "$stage_dir" || die "部署或健康检查失败；正在回滚配置、状态文件和 systemd unit"
  trap - EXIT
  rm -rf "$stage_dir" "$backup_dir"
