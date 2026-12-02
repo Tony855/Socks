@@ -87,7 +87,7 @@ is_local_ipv6() {
 }
 preflight_dependencies() {
  local dependency
- for dependency in jq ip python3 systemctl id install mktemp cp mv chown chmod touch date curl; do
+ for dependency in jq ip python3 systemctl id install mktemp cp mv chown chmod touch date curl awk cut grep; do
    command -v "$dependency" >/dev/null 2>&1 || { die "缺少必要依赖：$dependency"; return 1; }
  done
  id -u nobody >/dev/null 2>&1 || { die "系统缺少 nobody 用户，拒绝创建低权限服务"; return 1; }
@@ -343,9 +343,11 @@ UNIT
      log "警告：回滚后的 systemd daemon-reload 失败"
      rollback_failed=1
    fi
-   if (( had_service )) && ! systemctl restart xrayH-ipv6.service; then
-     log "警告：旧服务恢复启动失败，请检查 journalctl -u xrayH-ipv6.service"
-     rollback_failed=1
+   if (( had_service )); then
+     if ! systemctl restart xrayH-ipv6.service || ! systemctl is-active --quiet xrayH-ipv6.service; then
+       log "警告：旧服务恢复启动或 active 状态验证失败，请检查 journalctl -u xrayH-ipv6.service"
+       rollback_failed=1
+     fi
    fi
    if (( rollback_failed )); then
      log "严重错误：回滚不完整；请人工核对配置文件、服务文件及 systemd 状态"
