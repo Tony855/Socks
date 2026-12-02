@@ -150,7 +150,7 @@ check_xray_egress() {
       die "通过代理访问 IPv6 出口检测服务失败"
       return 1
     }
-  python3 - "$actual" "$EGRESS_IPV6" <<'PY'
+  if ! python3 - "$actual" "$EGRESS_IPV6" <<'PY'
 import ipaddress,sys
 try:
  actual=ipaddress.ip_address(sys.argv[1].strip())
@@ -161,8 +161,9 @@ except Exception as exc:
  print(f"IPv6 代理出口验证失败：{exc}",file=sys.stderr)
  sys.exit(1)
 PY
-  local validation_status=$?
-  (( validation_status == 0 )) || return "$validation_status"
+  then
+    return 1
+  fi
   log "IPv6 代理出口验证通过：$actual"
 }
 generate_config() {
