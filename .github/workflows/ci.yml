@@ -73,7 +73,7 @@ jobs:
         run: sudo bash tests/test_xrayh_ipv6_batch_rollback.sh scripts/XrayH-ipv6-batch.sh
       - name: XrayH credential rotation and rollback tests
         shell: bash
-        run: sudo bash -x tests/test_xrayh_credential_rotation.sh scripts/XrayH-ipv6-batch.sh
+        run: sudo bash tests/test_xrayh_credential_rotation.sh scripts/XrayH-ipv6-batch.sh
       - name: XrayH manager operation lock and settings permission tests
         shell: bash
         run: sudo bash tests/test_xrayh_manager_lock.sh scripts/XrayH-ipv6-batch.sh
