@@ -86,6 +86,8 @@ XrayH IPv6 Batch 2.2.0
 示例：
   sudo ./XrayH-ipv6-batch.sh --scan
   sudo ./XrayH-ipv6-batch.sh --install
+
+首次安装会在 Debian/Ubuntu 上补齐依赖；缺少 Xray 时自动安装已校验的官方核心 v26.11.9（x86_64）。
 EOF
 }
 need_root(){ [[ $EUID -eq 0 ]] || die "请使用 root 运行"; }
@@ -127,8 +129,10 @@ install_xray_core(){
    die "Xray 核心版本不匹配，期望 26.11.9，实际 \${staged_version:-unknown}"
  fi
  install -d -o root -g root -m 0755 /usr/local/bin
- install -o root -g root -m 0755 "$tmp_dir/xray" "/usr/local/bin/.xray.new.$"
- mv -f "/usr/local/bin/.xray.new.$" /usr/local/bin/xray
+ local install_tmp
+ install_tmp="$(mktemp /usr/local/bin/.xray.new.XXXXXX)" || { rm -rf "$tmp_dir"; die "无法创建核心安装暂存文件"; }
+ install -o root -g root -m 0755 "$tmp_dir/xray" "$install_tmp" || { rm -f "$install_tmp"; rm -rf "$tmp_dir"; die "无法写入 Xray 核心暂存文件"; }
+ mv -f "$install_tmp" /usr/local/bin/xray || { rm -f "$install_tmp"; rm -rf "$tmp_dir"; die "无法原子安装 Xray 核心"; }
  rm -rf "$tmp_dir"
  XRAY_BIN=/usr/local/bin/xray
  log "已安装并校验 Xray 核心版本 26.11.9（SHA256 匹配）"
