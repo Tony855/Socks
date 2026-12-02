@@ -33,7 +33,7 @@ class H(http.server.BaseHTTPRequestHandler):
   self.send_response(200); self.send_header("Content-Length",str(len(b))); self.end_headers(); self.wfile.write(b)
  def log_message(self,*a): pass
 s=S(("::1",int(sys.argv[1])),H)
-open(sys.argv[2],"w").write("ready")
+open(sys.argv[3],"w").write("ready")
 s.serve_forever()
 PY
 python3 "$tmp/target.py" "$echo_port" "$test_ipv6" "$tmp/ready" >"$tmp/target.log" 2>&1 & pids+=("$!")
