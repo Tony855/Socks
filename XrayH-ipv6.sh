@@ -107,7 +107,7 @@ resolve_xray_bin() {
 
 check_xray_listener() {
   # Check the configured TCP socket; this does not prove auth or IPv6 egress.
-  python3 "${INBOUND_LISTEN_IPV4:-$INBOUND_IPV4}" "$INBOUND_PORT" "${XRAY_LISTENER_ATTEMPTS:-3}" "${XRAY_LISTENER_TIMEOUT:-1.5}" <<'PY'
+  python3 - "${INBOUND_LISTEN_IPV4:-$INBOUND_IPV4}" "$INBOUND_PORT" "${XRAY_LISTENER_ATTEMPTS:-3}" "${XRAY_LISTENER_TIMEOUT:-1.5}" <<'PY'
 import socket, sys, time
 host, port = sys.argv[1], int(sys.argv[2])
 attempts, timeout = int(sys.argv[3]), float(sys.argv[4])
