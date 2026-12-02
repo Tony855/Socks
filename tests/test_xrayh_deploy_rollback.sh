@@ -31,6 +31,7 @@ MOCK
 chmod +x "$tmp/bin/systemctl"
 cat > "$tmp/bin/mv" <<'MOCK_MV'
 #!/usr/bin/env bash
+if [[ "${FAIL_CONFIG_MV:-0}" == 1 && "${3:-}" == "${CONFIG_FILE:-}" ]]; then exit 1; fi
 if [[ "${FAIL_SERVICE_MV:-0}" == 1 && "${3:-}" == "${SERVICE_FILE:-}" ]]; then exit 1; fi
 exec /bin/mv "$@"
 MOCK_MV
@@ -208,6 +209,21 @@ if find "$CONFIG_DIR" -maxdepth 1 -name '.service.*' -print -quit | grep -q .; t
 fi
 echo 'PASS: service-unit move failure restored config and cleaned temporary backup'
 unset FAIL_SERVICE_MV
+
+# Config replacement failure must leave the previous deployment untouched and clean staged files.
+export FAIL_CONFIG_MV=1
+printf 'old-config\n' > "$CONFIG_FILE"
+printf 'old-service\n' > "$SERVICE_FILE"
+if write_config_and_restart > "$tmp/config-move-failure.log" 2>&1; then
+  echo 'FAIL: deployment unexpectedly succeeded when config replacement failed' >&2
+  exit 1
+fi
+grep -Fxq 'old-config' "$CONFIG_FILE" || { echo 'FAIL: config replacement failure changed old config' >&2; exit 1; }
+grep -Fxq 'old-service' "$SERVICE_FILE" || { echo 'FAIL: config replacement failure changed old service' >&2; exit 1; }
+! compgen -G "$CONFIG_DIR/.config.*.json" >/dev/null || { echo 'FAIL: config replacement failure left staged config' >&2; exit 1; }
+! compgen -G "$CONFIG_DIR/config.json.bak.*" >/dev/null || { echo 'FAIL: config replacement failure left unnecessary backup' >&2; exit 1; }
+echo 'PASS: config replacement failure preserved prior deployment and cleaned staged files'
+unset FAIL_CONFIG_MV
 
 # If config restoration itself fails after service-unit move failure, preserve the backup and report it.
 export FAIL_SERVICE_MV=1 FAIL_CONFIG_RESTORE=1
