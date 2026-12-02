@@ -422,7 +422,12 @@ main() {
  if (( $# == 0 )); then prompt_and_run; return; fi
  case "$1" in
    --version|-v) echo "$SCRIPT_VERSION" ;;
-   --generate-test) generate_config ;;
+   --generate-test)
+     local required
+     for required in INBOUND_PROTOCOL INBOUND_IPV4 INBOUND_PORT INBOUND_USER INBOUND_PASS INBOUND_UUID EGRESS_IPV6; do
+       declare -p "$required" >/dev/null 2>&1 || { die "--generate-test 缺少环境变量：$required"; return 1; }
+     done
+     generate_config ;;
    --help|-h) echo "用法：$0 [--version|--generate-test|--help]；公网 IPv4 入站，Xray 直接经本机 IPv6 出站" ;;
    *) die "未知参数：$1"; return 1 ;;
  esac
