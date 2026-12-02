@@ -4,7 +4,7 @@
 set -Eeuo pipefail
 umask 077
 
-VERSION="2.0.0"
+VERSION="2.1.0"
 CONFIG_DIR="/etc/xrayH-ipv6-batch"
 CONFIG_FILE="$CONFIG_DIR/config.json"
 SERVICE_FILE="/etc/systemd/system/xrayH-ipv6-batch.service"
@@ -32,7 +32,7 @@ log(){ printf '[XrayH-batch] %s\n' "$*"; }
 die(){ log "错误：$*" >&2; exit 1; }
 usage(){
 cat <<'EOF'
-XrayH IPv6 Batch 2.0.0
+XrayH IPv6 Batch 2.1.0
 自动读取网卡全部可用公网 IPv6：每个 IPv6 对应一个独立入站端口。
 所有客户端连接同一公网 IPv4，使用不同端口选择不同 IPv6 出口。
 
@@ -334,7 +334,7 @@ install_all(){
  deps
  resolve_xray
  preflight_install
- log "安全提示：入站使用账号密码认证，但 SOCKS/HTTP 流量不含 TLS；建议在主机防火墙和云安全组限制可信客户端来源 IP。安装器不会修改现有防火墙规则。"
+ log "安全提示：SOCKS/HTTP 入站账号密码及 VMess UUID 均不提供传输加密；建议限制可信客户端来源 IP。安装器不会修改现有防火墙规则。"
  discover_pool
  log "生成部署计划"
  show_plan
@@ -346,31 +346,37 @@ install_all(){
  local stage_dir backup_dir oldunit="$SERVICE_FILE" had_unit=0
  stage_dir="$(mktemp -d "$CONFIG_DIR/.stage.XXXXXX")"
  backup_dir="$(mktemp -d "$CONFIG_DIR/.backup.XXXXXX")"
+ SNAPSHOT_READY=0
  trap 'rc=$?; if (( rc != 0 && SNAPSHOT_READY == 1 )); then restore_deployment "$backup_dir" "$had_unit"; fi; rm -rf "$stage_dir" "$backup_dir"; exit "$rc"' EXIT
  CONFIG_FILE="$stage_dir/config.json"
  generate_config
  generate_client_configs "$stage_dir/clients"
- "$XRAY_BIN" run -test -config "$CONFIG_FILE" || die "Xray 配置校验失败；现有服务未变更"
+ "$XRAY_BIN" run -test -config "$CONFIG_FILE" || die "Xray 服务端配置校验失败；现有服务未变更"
+ # Validate the combined client configuration with the same Xray core before activation.
+ "$XRAY_BIN" run -test -config "$stage_dir/clients/client-all.json" || die "Xray 整合客户端配置校验失败；现有服务未变更"
  snapshot_deployment "$backup_dir"
  SNAPSHOT_READY=1
  [[ -f "$oldunit" ]] && had_unit=1
  systemctl is-enabled --quiet xrayH-ipv6-batch.service && OLD_ENABLED=1 || true
  systemctl is-active --quiet xrayH-ipv6-batch.service && OLD_ACTIVE=1 || true
- activate_deployment "$stage_dir" || die "部署或健康检查失败；正在回滚配置、状态文件和 systemd unit"
+ activate_deployment "$stage_dir" || die "部署或健康检查失败；正在回滚配置、客户端文件、状态文件和 systemd unit"
  trap - EXIT
  rm -rf "$stage_dir" "$backup_dir"
  CONFIG_FILE="$CONFIG_DIR/config.json"
- local i=0 addr port
+ local i=0 addr port proto
  printf '\n部署完成：\n'
  printf '公网 IPv4 入口：%s\n协议：%s\nSOCKS/HTTP 账号：%s\nSOCKS/HTTP 密码：%s\nVMess UUID：%s\n客户端配置目录：%s\n整合客户端配置：%s/client-all.json\n' "$PUBLIC_IPV4" "$(IFS=,; printf '%s' "${VALID_PROTOCOLS[*]}")" "$USERNAME" "$PASSWORD" "$UUID" "$CLIENT_CONFIG_DIR" "$CLIENT_CONFIG_DIR"
  printf '%-5s %-40s %-8s %-8s %s\n' "序号" "IPv6 出口" "协议" "端口" "代理入口"
- while IFS=
+ while IFS=$'\t' read -r i addr port proto; do
+   printf '%-5s %-40s %-8s %-8s %s:%s  客户端配置：%s/client-%03d.json\n' "$i" "$addr" "$proto" "$port" "$PUBLIC_IPV4" "$port" "$CLIENT_CONFIG_DIR" "$i"
+ done < "$STATE_FILE"
  log "部署及服务健康检查通过；已启用开机启动"
 }
 status(){
  if [[ -f "$STATE_FILE" ]]; then
    printf 'IPv4 入口配置及 IPv6 分配：\n'
-   while IFS=$'\t' read -r i addr port; do printf '%s  %s  port=%s\n' "$i" "$addr" "$port"; done < "$STATE_FILE"
+   while IFS=$'\t' read -r i addr port proto; do printf '%s  %s  protocol=%s  port=%s\n' "$i" "$addr" "$proto" "$port"; done < "$STATE_FILE"
+   [[ ! -f "$CLIENT_CONFIG_DIR/client-all.json" ]] || printf '整合客户端配置：%s/client-all.json\n' "$CLIENT_CONFIG_DIR"
  else log "尚无部署状态文件"; fi
  systemctl --no-pager --full status xrayH-ipv6-batch.service 2>&1 | sed -n '1,18p' || true
 }
@@ -378,27 +384,7 @@ if [[ "${XRAYH_BATCH_LIBRARY_ONLY:-0}" != 1 ]]; then
 case "${1:---install}" in
  --help|-h) usage ;;
  --version|-v) echo "$VERSION" ;;
---scan) need_root; deps; validate_protocols; [[ -n "$PUBLIC_IPV4" ]] || PUBLIC_IPV4="$(discover_public_ipv4 || true)"; is_global4 "$PUBLIC_IPV4" || die "无法自动确定公网 IPv4，请设置 PUBLIC_IPV4"; valid_port "$PORT_BASE" || die "PORT_BASE 无效"; scan ;;
- --install) install_all ;;
- --status) status ;;
- *) usage; die "未知参数：$1" ;;
-esac
-fi
-\t' read -r i addr port proto; do printf '%-5s %-40s %-8s %-8s %s:%s  客户端配置：%s/client-%03d.json\n' "$i" "$addr" "$proto" "$port" "$PUBLIC_IPV4" "$port" "$CLIENT_CONFIG_DIR" "$i"; done < "$STATE_FILE"
- log "部署及服务健康检查通过；已启用开机启动"
-}
-status(){
- if [[ -f "$STATE_FILE" ]]; then
-   printf 'IPv4 入口配置及 IPv6 分配：\n'
-   while IFS=$'\t' read -r i addr port; do printf '%s  %s  port=%s\n' "$i" "$addr" "$port"; done < "$STATE_FILE"
- else log "尚无部署状态文件"; fi
- systemctl --no-pager --full status xrayH-ipv6-batch.service 2>&1 | sed -n '1,18p' || true
-}
-if [[ "${XRAYH_BATCH_LIBRARY_ONLY:-0}" != 1 ]]; then
-case "${1:---install}" in
- --help|-h) usage ;;
- --version|-v) echo "$VERSION" ;;
---scan) need_root; deps; validate_protocols; [[ -n "$PUBLIC_IPV4" ]] || PUBLIC_IPV4="$(discover_public_ipv4 || true)"; is_global4 "$PUBLIC_IPV4" || die "无法自动确定公网 IPv4，请设置 PUBLIC_IPV4"; valid_port "$PORT_BASE" || die "PORT_BASE 无效"; scan ;;
+ --scan) need_root; deps; validate_protocols; [[ -n "$PUBLIC_IPV4" ]] || PUBLIC_IPV4="$(discover_public_ipv4 || true)"; is_global4 "$PUBLIC_IPV4" || die "无法自动确定公网 IPv4，请设置 PUBLIC_IPV4"; valid_port "$PORT_BASE" || die "PORT_BASE 无效"; scan ;;
  --install) install_all ;;
  --status) status ;;
  *) usage; die "未知参数：$1" ;;
