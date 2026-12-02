@@ -1060,8 +1060,6 @@ regenerate_client_configs(){ with_manager_lock regenerate_client_configs_locked 
 
 export_client_config_locked(){
   need_root
-  local MANAGER_LOCK_FD
-  acquire_manager_lock || return 1
   [[ -d "$CLIENT_CONFIG_DIR" ]] || { log "客户端配置目录不存在"; return 1; }
   local choice source destination answer
   choice=""
