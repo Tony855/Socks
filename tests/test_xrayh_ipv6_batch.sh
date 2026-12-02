@@ -33,3 +33,12 @@ grep -Fq '账号密码认证' "$script"
 grep -Fq '建议在主机防火墙和云安全组限制可信客户端来源 IP' "$script"
 
 echo "XrayH IPv6 batch installer tests passed"
+
+# Interactive management entrypoint is the default when no command is supplied.
+grep -Fq 'IPV6_PROBE_JOBS="${IPV6_PROBE_JOBS:-32}"' "$script"
+grep -Fq 'interactive_menu(){' "$script"
+grep -Fq 'service_menu(){' "$script"
+grep -Fq 'show_client_files(){' "$script"
+grep -Fq 'show_logs(){' "$script"
+grep -Fq 'case "${1:---menu}" in' "$script"
+bash "$script" --help | grep -Fq -- '--menu'
