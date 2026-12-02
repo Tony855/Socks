@@ -42,3 +42,14 @@ grep -Fq 'show_client_files(){' "$script"
 grep -Fq 'show_logs(){' "$script"
 grep -Fq 'case "${1:---menu}" in' "$script"
 bash "$script" --help | grep -Fq -- '--menu'
+
+# Persisted manager settings are parsed as an allowlisted key/value file, never sourced.
+grep -Fq 'MANAGER_SETTINGS_FILE="$CONFIG_DIR/manager.env"' "$script"
+grep -Fq 'load_manager_settings(){' "$script"
+grep -Fq 'case "$key" in' "$script"
+grep -Fq 'save_manager_settings(){' "$script"
+grep -Fq 'chmod 0600 "$tmp"' "$script"
+grep -Fq 'settings_menu(){' "$script"
+grep -Fq '8) settings_menu ;;' "$script"
+grep -Fq '下次安装/初始化时生效' "$script"
+! grep -Fq 'source "$MANAGER_SETTINGS_FILE"' "$script"
