@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # XrayH IPv6 Batch: one public IPv4 ingress, automatically discovered IPv6 egress pool.
-# Version: 2.2.0
+# Version: 2.4.0
 set -Eeuo pipefail
 umask 077
 
-VERSION="2.3.0"
+VERSION="2.4.0"
 CONFIG_DIR="/etc/xrayH-ipv6-batch"
 MANAGER_SETTINGS_FILE="$CONFIG_DIR/manager.env"
 CONFIG_FILE="$CONFIG_DIR/config.json"
@@ -60,12 +60,12 @@ load_manager_settings(){
 load_manager_settings
 usage(){
 cat <<'EOF'
-XrayH IPv6 Batch 2.3.0
+XrayH IPv6 Batch 2.4.0
 自动读取网卡全部可用公网 IPv6：每个 IPv6 对应一个独立入站端口。
 所有客户端连接同一公网 IPv4，使用不同端口选择不同 IPv6 出口。
 
 用法：
-  sudo ./XrayH-ipv6-batch.sh [--menu|--scan|--install|--status|--help]
+  sudo ./XrayH-ipv6-batch.sh [--menu|--scan|--install|--status|--rotate-credentials|--help]
 
 可选环境变量：
   PUBLIC_IPV4       客户端连接的公网 IPv4（自动探测失败时必填）
