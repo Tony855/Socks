@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # XrayH: public IPv4 inbound, direct IPv6 egress. Independent of legacy scripts.
-# Version: 1.1.0
+# Version: 1.2.0
 set -Eeuo pipefail
-SCRIPT_VERSION="1.1.0"
+SCRIPT_VERSION="1.2.0"
 CONFIG_DIR="/etc/xrayH-ipv6"
 CONFIG_FILE="$CONFIG_DIR/config.json"
 SERVICE_FILE="/etc/systemd/system/xrayH-ipv6.service"
@@ -98,6 +98,18 @@ sys.exit(1)
 PY
 }
 
+require_public_ingress_ack() {
+  [[ "${INBOUND_ALLOW_INSECURE_PUBLIC:-0}" == "1" ]] && return 0
+  if [[ -t 0 ]]; then
+    local acknowledgement
+    printf '[XrayH-ipv6][安全警告] SOCKS/HTTP/VMess 当前没有 TLS；认证不提供传输加密。\n' >&2
+    read -r -p "请先在云安全组和主机防火墙设置来源 IP 白名单；确认后输入 I-UNDERSTAND： " acknowledgement
+    [[ "$acknowledgement" == "I-UNDERSTAND" ]] || { die "未确认公网入口安全风险，取消部署"; return 1; }
+    return 0
+  fi
+  die "非交互部署默认拒绝未加密公网入口；确认已配置云/主机防火墙来源白名单后，显式设置 INBOUND_ALLOW_INSECURE_PUBLIC=1"
+}
+
 generate_config() {
  local proto="${INBOUND_PROTOCOL:-}" listen="${INBOUND_IPV4:-}" port="${INBOUND_PORT:-}"
  local strategy="${EGRESS_IPV6_STRATEGY:-ForceIPv6}"
@@ -124,6 +136,7 @@ generate_config() {
 
 write_config_and_restart() {
  [[ "$EUID" -eq 0 ]] || { die "请使用 root 运行"; return 1; }
+ require_public_ingress_ack || return 1
  for required in jq ip python3 systemctl install mktemp readlink getent; do
    command -v "$required" >/dev/null 2>&1 || { die "缺少必要命令：$required"; return 1; }
  done
