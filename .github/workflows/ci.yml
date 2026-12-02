@@ -52,6 +52,9 @@ jobs:
           chmod 0755 /tmp/xray-core
           echo "XRAY_BIN=/tmp/xray-core" >> "$GITHUB_ENV"
       - name: XrayH IPv6 and multi-protocol tests
-        run: bash tests/test_xrayh_ipv6.sh XrayH-ipv6.sh
+        shell: bash
+        run: |
+          test -x /tmp/xray-core
+          XRAY_BIN=/tmp/xray-core bash tests/test_xrayh_ipv6.sh XrayH-ipv6.sh
       - name: XrayH mocked deployment rollback integration test
         run: sudo bash tests/test_xrayh_deploy_rollback.sh "$GITHUB_WORKSPACE/XrayH-ipv6.sh"
