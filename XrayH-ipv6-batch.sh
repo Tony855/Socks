@@ -131,9 +131,9 @@ scan(){
  done
 }
 generate_config(){
- python3 - "$CONFIG_FILE" "$LISTEN_IPV4" "$PORT_BASE" "$PROTOCOL" "$USERNAME" "$PASSWORD" "$EGRESS_STRATEGY" "${VALIDATED[@]}" <<'PY'
+ python3 - "$CONFIG_FILE" "$LISTEN_IPV4" "$PORT_BASE" "$PROTOCOL" "$USERNAME" "$PASSWORD" "$EGRESS_STRATEGY" "$LOG_DIR" "${VALIDATED[@]}" <<'PY'
 import json,sys
-path,listen,base,proto,user,password,strategy,*addresses=sys.argv[1:]
+path,listen,base,proto,user,password,strategy,log_dir,*addresses=sys.argv[1:]
 base=int(base)
 inbounds=[]; outbounds=[]; rules=[]; state=[]
 for i,addr in enumerate(addresses):
@@ -147,8 +147,8 @@ for i,addr in enumerate(addresses):
                       "streamSettings":{"sockopt":{"domainStrategy":strategy}}})
     rules.append({"type":"field","inboundTag":[tag],"outboundTag":out})
     state.append({"index":i+1,"ipv6":addr,"port":port,"inbound_tag":tag,"outbound_tag":out})
-config={"log":{"loglevel":"warning","access":"/var/log/xrayH-ipv6-batch/access.log",
-               "error":"/var/log/xrayH-ipv6-batch/error.log"},
+config={"log":{"loglevel":"warning","access":f"{log_dir}/access.log",
+               "error":f"{log_dir}/error.log"},
         "inbounds":inbounds,"outbounds":outbounds,"routing":{"rules":rules}}
 with open(path,"w",encoding="utf-8") as f: json.dump(config,f,ensure_ascii=False,indent=2)
 with open(path+".instances","w",encoding="utf-8") as f:
