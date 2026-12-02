@@ -1160,6 +1160,7 @@ interactive_menu(){
     printf '  7. 查看当前检测参数\n'
     printf '  8. 修改并保存部署参数\n'
     printf '  9. 凭据管理（全部 / 按协议 / 指定实例轮换）\n'
+    printf ' 10. 实例管理（启用 / 停用 / 删除）\n'
     printf ' 11. 命令行帮助\n'
     printf '  0. 退出\n'
     printf '====================================================\n'
@@ -1185,6 +1186,7 @@ interactive_menu(){
         ;;
       8) settings_menu ;;
       9) credentials_menu ;;
+      10) instance_lifecycle_menu ;;
       11) usage ;;
       0) return 0 ;;
       *) log "无效选项，请重新选择" ;;
