@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 script="$1"
+xray_bin_override="${2:-${XRAY_BIN:-}}"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 command -v jq >/dev/null
 source "$script"
+fail() { echo "FAIL: $*" >&2; exit 1; }
+if [[ -n "$xray_bin_override" ]]; then XRAY_BIN="$xray_bin_override"; fi
+[[ "$(bash "$script" --version)" == "1.2.0" ]] || fail 'XrayH version mismatch'
 pass=0
 # Exercise the real listener probe against a temporary loopback TCP server.
 grep -Fq 'check_xray_listener() {' "$script" || fail 'listener health-check function missing'
@@ -33,7 +37,23 @@ if check_xray_listener >/dev/null 2>&1; then fail 'listener probe accepted a clo
 unset XRAY_LISTENER_ATTEMPTS XRAY_LISTENER_TIMEOUT
 pass=$((pass+2))
 
-fail() { echo "FAIL: $*" >&2; exit 1; }
+# Port validation must stay within the unprivileged systemd service range.
+valid_port 1024 || fail 'unprivileged lower port boundary rejected'
+valid_port 65535 || fail 'maximum TCP port rejected'
+if valid_port 1023; then fail 'privileged port accepted by nobody service'; fi
+if valid_port 65536; then fail 'port above TCP range accepted'; fi
+if valid_port 999999999999999999999; then fail 'oversized port accepted'; fi
+XRAY_BIN=/usr/local/bin/xray
+validate_xray_path || fail 'valid absolute Xray path rejected'
+XRAY_BIN='relative/xray'
+if validate_xray_path >/dev/null 2>&1; then fail 'relative Xray path accepted'; fi
+XRAY_BIN='/tmp/xray binary'
+if validate_xray_path >/dev/null 2>&1; then fail 'whitespace Xray path accepted'; fi
+XRAY_BIN='/tmp/missing-xray-binary'
+if resolve_xray_bin >/dev/null 2>&1; then fail 'invalid explicit Xray binary override silently fell back'; fi
+XRAY_BIN="$xray_bin_override"
+preflight_dependencies || fail 'required host dependencies unavailable in CI'
+pass=$((pass+9))
 
 INBOUND_PROTOCOL=socks
 INBOUND_IPV4=8.8.8.8
@@ -46,6 +66,11 @@ EGRESS_IPV6=2001:4860:4860::8888
 grep -Fq 'if ! "$XRAY_BIN" run -test -config "$temp"; then' "$script" || fail 'must validate config before replacement'
 grep -Fq 'mv -f "$temp" "$CONFIG_FILE"' "$script" || fail 'config replacement must be atomic'
 grep -Fq 'sendThrough:$ipv6' "$script" || fail 'egress must bind selected IPv6 source'
+grep -Fq 'sockopt:{domainStrategy:$strategy}' "$script" || fail 'egress must use the outbound targetStrategy'
+grep -Fq 'preflight_dependencies || return 1' "$script" || fail 'deployment must run dependency preflight'
+grep -Fq 'validate_xray_path || return 1' "$script" || fail 'deployment must validate Xray binary path'
+! grep -Fq -- '--proxy-user' "$script" || fail 'proxy credentials must not be passed on curl command line'
+! grep -Fq 'routing:{domainStrategy:' "$script" || fail 'routing domainStrategy must not contain outbound DNS policy'
 ! grep -Fq 'upstream-proxy' "$script" || fail 'upstream proxy chain must be removed'
 ! grep -Fq 'sendThrough:"0.0.0.0"' "$script" || fail 'IPv4 egress binding must not return'
 pass=$((pass+5))
@@ -72,6 +97,56 @@ grep -Fq 'rollback_deployment "服务重启或运行状态检查"' "$script" || 
 grep -Fq 'cp -a "$service_backup" "$SERVICE_FILE"' "$script" || fail 'rollback must restore previous service unit'
 pass=$((pass+6))
 
+# Exercise the proxy egress verifier with a deterministic curl stub (no external network).
+mkdir -p "$tmp/bin"
+cat > "$tmp/bin/curl" <<'CURL'
+#!/usr/bin/env bash
+config=''
+while (($#)); do
+  if [[ "$1" == --config ]]; then config="$2"; shift 2; else shift; fi
+done
+[[ -f "$config" ]] || exit 2
+grep -Fq 'proxy-user = "test-user:test-pass"' "$config" || exit 3
+printf '%s\n' "${MOCK_EGRESS_IP:-2001:4860:4860::8888}"
+CURL
+chmod +x "$tmp/bin/curl"
+PATH="$tmp/bin:$PATH"
+INBOUND_PROTOCOL=socks
+INBOUND_LISTEN_IPV4=127.0.0.1
+INBOUND_PORT=21080
+INBOUND_USER=test-user
+INBOUND_PASS=test-pass
+EGRESS_IPV6=2001:4860:4860::8888
+check_xray_egress || fail 'valid IPv6 proxy egress was rejected'
+if MOCK_EGRESS_IP=192.0.2.1 check_xray_egress >/dev/null 2>&1; then fail 'IPv4 proxy egress was accepted'; fi
+INBOUND_PASS='p@ss:/?#'
+INBOUND_LISTEN_IPV4=8.8.8.8
+pass=$((pass+2))
+
+# Verify the optional IPv6-preferred strategy remains distinct from strict IPv6-only mode.
+EGRESS_STRATEGY=UseIPv6
+INBOUND_PROTOCOL=socks
+generate_config > "$tmp/use-ipv6.json" || fail 'UseIPv6 config generation'
+jq -e '.outbounds[0].streamSettings.sockopt.domainStrategy=="UseIPv6"' "$tmp/use-ipv6.json" >/dev/null || fail 'UseIPv6 strategy was not emitted'
+EGRESS_STRATEGY=ForceIPv6
+if EGRESS_STRATEGY=Invalid generate_config >/dev/null 2>&1; then fail 'unsupported IPv6 strategy accepted'; fi
+pass=$((pass+2))
+
+if env -u INBOUND_PROTOCOL -u INBOUND_IPV4 -u INBOUND_PORT -u INBOUND_USER -u INBOUND_PASS -u INBOUND_UUID -u EGRESS_IPV6 bash "$script" --generate-test > "$tmp/generate-test.err" 2>&1; then fail '--generate-test accepted missing environment inputs'; fi
+grep -Fq -- '--generate-test 缺少环境变量' "$tmp/generate-test.err" || fail '--generate-test did not explain missing inputs'
+pass=$((pass+1))
+
+# NAT mode must bind the private/local interface while retaining the public endpoint as metadata.
+IPV4_MODE=nat
+INBOUND_IPV4=8.8.8.8
+INBOUND_LISTEN_IPV4=10.0.0.2
+INBOUND_PROTOCOL=socks
+generate_config > "$tmp/nat.json" || fail 'NAT-mode config generation'
+jq -e '.inbounds[0].listen=="10.0.0.2" and .inbounds[0].port==21080' "$tmp/nat.json" >/dev/null || fail 'NAT mode did not bind the local interface address'
+IPV4_MODE=local
+INBOUND_LISTEN_IPV4=8.8.8.8
+pass=$((pass+2))
+
 for proto in socks http vmess; do
  INBOUND_PROTOCOL="$proto"
  generate_config > "$tmp/$proto.json" || fail "$proto generation"
@@ -84,7 +159,7 @@ for proto in socks http vmess; do
    (.outbounds[0].protocol=="freedom") and
    (.outbounds[0].tag=="direct-ipv6") and
    (.outbounds[0].sendThrough=="2001:4860:4860::8888") and
-   (.outbounds[0].sockopt.domainStrategy=="UseIPv6") and
+   ((.outbounds[0].streamSettings.sockopt.domainStrategy=="ForceIPv6")) and
    (.routing.rules[0].outboundTag=="direct-ipv6") and
    (.routing.rules[0].inboundTag==["ipv4-in"])
  ' "$tmp/$proto.json" >/dev/null || fail "$proto architecture invariant"
@@ -92,7 +167,11 @@ for proto in socks http vmess; do
    # Redirect log paths to the temporary test directory; CI should not need /var/log privileges or files.
    jq --arg access "$tmp/access.log" --arg error "$tmp/error.log" '.log.access=$access | .log.error=$error' "$tmp/$proto.json" > "$tmp/$proto.validate.json" || fail "$proto validation config preparation"
    touch "$tmp/access.log" "$tmp/error.log"
-   "$XRAY_BIN" run -test -config "$tmp/$proto.validate.json" || fail "$proto rejected by real Xray Core"
+   xray_test_output="$("$XRAY_BIN" run -test -config "$tmp/$proto.validate.json" 2>&1)" || { printf '%s\\n' "$xray_test_output" >&2; fail "$proto rejected by real Xray Core"; }
+   if grep -Eq 'outbound.targetStrategy|freedom.domainStrategy' <<<"$xray_test_output"; then
+     printf '%s\\n' "$xray_test_output" >&2
+     fail "$proto config uses a deprecated IPv6 strategy placement"
+   fi
  fi
  pass=$((pass+1))
 done

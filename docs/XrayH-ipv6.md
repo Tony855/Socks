@@ -1,5 +1,7 @@
 # XrayH-ipv6.sh
 
+Version: `1.2.0` (release candidate)
+
 独立中继脚本：**客户端通过本机公网 IPv4 入站，Xray Core 直接通过本机公网 IPv6 出站访问目标网站**。不连接上游代理，不修改 `Xraysocks-DFauth.sh`、`XrayL.sh` 或仓库现有 `VERSION`。
 
 ## 流程
@@ -10,14 +12,16 @@
 → `freedom` 直连出站，`sendThrough` 指定本机公网 IPv6 地址
 → 目标网站；响应沿连接返回客户端。
 
-**IPv4 只作为客户端入口，出站明确绑定 IPv6 源地址；不存在上游代理或 IPv4 上游地址。** 脚本要求 IPv4 和 IPv6 都是本机网卡上已配置的公网地址。目标网站必须有可用 IPv6 地址；DNS 策略设为 `UseIPv6`，不会为 IPv4-only 目标自动回退到 IPv4。
+**IPv4 只作为客户端入口，出站明确绑定 IPv6 源地址；不存在上游代理或 IPv4 上游地址。** 本机绑定模式要求公网 IPv4 配置在本机网卡；NAT 模式允许公网 IPv4 是上游映射地址，本机只绑定实际本地 IPv4。IPv6 出站源地址必须配置在本机网卡。目标网站必须有可用 IPv6 地址；DNS 目标地址策略由 `streamSettings.sockopt.domainStrategy` 控制：`UseIPv6` 优先 IPv6，`ForceIPv6` 强制使用 IPv6，IPv4-only 目标在强制模式下无法连接。默认采用 `ForceIPv6`。
 
 ## 支持
 
 - 本地 IPv4 入站：SOCKS5、HTTP、VMess（VMess 使用 TCP）。
-- 出站：Xray freedom 直连，源地址为指定的本机全局 IPv6。
+- IPv4 入站支持本机公网地址直接绑定（`local`）和公网 IPv4 经上游 NAT 映射到本机地址（`nat`）；NAT 模式需要用户自行配置端口转发和云防火墙。
+- 出站：Xray freedom 直连，源地址为指定的本机全局 IPv6；通过 `streamSettings.sockopt.domainStrategy` 选择 `UseIPv6` 或 `ForceIPv6`。
 - 独立配置、systemd 服务和日志路径：`/etc/xrayH-ipv6/config.json`、`xrayH-ipv6.service`、`/var/log/xrayH-ipv6/`。
-- 写入前运行官方 Xray Core 的 `run -test`；原子替换配置并在服务重启失败时尝试回滚。
+- 写入前运行官方 Xray Core 的 `run -test`；原子替换配置并在服务、监听或 IPv6 代理出口验证失败时回滚。
+- SOCKS5/HTTP 部署后通过本地代理访问 `api64.ipify.org`，核对实际出口 IPv6 与配置的源地址；VMess 因需客户端协议栈，自动跳过此项并提示人工验证。
 
 ## 安装与使用
 
@@ -29,14 +33,87 @@ bash -n XrayH-ipv6.sh
 ./XrayH-ipv6.sh
 ```
 
-交互时填写本机公网 IPv4 入站地址、IPv6 出站源地址、入站协议/端口和客户端认证。地址必须配置在本机网卡上。请在主机和云防火墙仅开放需要的 IPv4 入站端口。
+交互时填写本机公网 IPv4 入站地址、IPv6 出站源地址、入站协议/端口和客户端认证。本机绑定模式要求公网 IPv4 配置在本机网卡；NAT 模式则填写公网映射地址和本机实际监听地址。NAT 模式不会自动修改上游路由器或云 NAT 规则，必须提前配置端口转发。请在主机和云防火墙仅开放需要的 IPv4 入站端口。
 
 ## 限制与安全
 
-- SOCKS5/HTTP 入站本身不加密；认证不等于加密。公网使用时请配置防火墙来源限制，或选择有 TLS/安全传输的接入方式。
+- SOCKS5/HTTP/VMess 当前均未配置 TLS；认证不等于加密。公网部署必须先配置主机/云防火墙来源 IP 白名单，并在交互提示中输入 `YES` 确认风险；自动化部署需显式设置 `INBOUND_SECURITY_ACK=1`。更安全的生产方案应增加 TLS/安全传输层。
 - VMess 当前使用 TCP，脚本未配置 TLS/WS。不要把它视为默认安全的公网传输。
-- 目标网站若仅有 IPv4 地址，`UseIPv6` 将无法建立连接；这是避免意外 IPv4 出站的预期行为。
-- Xray 配置测试仅验证配置结构。真实验证出站公网源 IP，需在部署机器上发起 IPv6 请求，例如 `curl -6 https://api64.ipify.org`；还需检查防火墙、IPv6 路由和目标站点是否支持 IPv6。
+- Xray Core 对 VMess 入站默认启用私有目标地址防护，访问 loopback、RFC1918/ULA 等私有地址可能被拦截。这是防止代理被滥用访问内网的安全保护；不要为了测试或图方便在生产中全局放开私有地址。
+- `UseIPv6` 是 IPv6 优先策略，不等于严格 IPv6-only；需要禁止 IPv4 回退时选择 `ForceIPv6`。
+- 服务以 `nobody` 运行，因此入站端口限制为 1024–65535，不授予绑定特权端口的额外 capability。
+- Xray 配置测试仅验证配置结构。SOCKS5/HTTP 会自动执行真实代理出口检测；VMess 需要使用 VMess 客户端进行端到端验证。出口检测服务不可达、IPv6 路由异常或实际出口地址与配置不一致时，部署会失败并回滚。
+
+## VMess 客户端端到端验证（生产部署必做）
+
+VMess 安装阶段只检查 Xray 服务进程和 TCP 监听，不会自动验证客户端认证或公网 IPv6 出口。请在**另一台真实客户端设备**执行以下步骤；不要在中继服务器本机用 loopback 测试代替公网验证。
+
+1. 在客户端安装 Xray Core，创建 `client.json`。将 `SERVER_PUBLIC_IPV4`、`21080` 和 `VMESS_UUID` 替换为服务端实际公网 IPv4、端口和安装时生成/填写的 UUID：
+
+```json
+{
+  "log": { "loglevel": "warning" },
+  "inbounds": [
+    {
+      "listen": "127.0.0.1",
+      "port": 10808,
+      "protocol": "socks",
+      "settings": { "auth": "noauth", "udp": false }
+    }
+  ],
+  "outbounds": [
+    {
+      "protocol": "vmess",
+      "settings": {
+        "vnext": [
+          {
+            "address": "SERVER_PUBLIC_IPV4",
+            "port": 21080,
+            "users": [
+              {
+                "id": "VMESS_UUID",
+                "alterId": 0,
+                "security": "auto"
+              }
+            ]
+          }
+        ]
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "security": "none"
+      }
+    }
+  ]
+}
+```
+
+2. 在客户端终端先检查配置，再启动客户端：
+
+```bash
+xray run -test -config client.json
+xray run -config client.json
+```
+
+3. 在客户端另一个终端通过本地 SOCKS 端口访问 IPv6 检测服务：
+
+```bash
+curl --fail --show-error --proxy socks5h://127.0.0.1:10808 https://api64.ipify.org
+```
+
+返回值必须是服务端配置的 `EGRESS_IPV6`，且必须是 IPv6 地址。若返回其他地址、连接失败或认证失败，VMess 端到端验证不通过。再检查 IPv4-only 目标在 `ForceIPv6` 下不能经此代理成功：
+
+```bash
+curl --fail --max-time 10 --proxy socks5h://127.0.0.1:10808 https://ipv4.icanhazip.com
+```
+
+此 IPv4-only 请求预期失败；如果成功，需调查是否存在 IPv4 回退或配置未生效。完成后停止客户端进程。测试前确保客户端能访问服务端 TCP 端口，云防火墙和主机防火墙已限制来源 IP。
+
+> 安全提示：当前 VMess 入站未启用 TLS，以上示例的 `security: none` 是明文 TCP 传输。仅在受信任网络或已严格限制来源 IP 的测试环境使用，不应将其视为安全的公网传输方案。
+
+### CI VMess 集成测试边界
+
+CI 使用真实 Xray Core 客户端与服务端进行 VMess 握手。测试在 loopback 网卡配置两个不同的全局 IPv6 地址：服务端通过 `sendThrough` 绑定源地址 `2606:4700:4700::1111`，并访问仅监听目标地址 `2606:4700:4700::2222` 的 HTTP 服务。这样同时覆盖 VMess 协议、认证、IPv6 源地址绑定和 IPv6-only 出站；但仍不等同于真实公网 IPv6 路由、NAT 或云防火墙验证，生产公网测试仍需按上面的步骤执行。
 
 ## CI
 
@@ -44,3 +121,10 @@ bash -n XrayH-ipv6.sh
 bash -n XrayH-ipv6.sh
 bash tests/test_xrayh_ipv6.sh XrayH-ipv6.sh
 ```
+
+### Xray Core compatibility and CI verification
+
+- The generated freedom outbound places the IPv6 policy at `streamSettings.sockopt.domainStrategy`, alongside the explicit `sendThrough` source address. This avoids the deprecated `outbound.targetStrategy` and `freedom.domainStrategy` compatibility migrations.
+- CI pins Xray Core `v26.11.9` and verifies the published release asset SHA-256 before testing.
+- CI starts a real VMess server and client, then requests a target bound only to IPv6. This proves VMess can carry traffic through the IPv4 listener to an IPv6-only destination in the isolated runner.
+- Xray Core 26.11.9 itself emits a deprecation warning for VMess. The protocol remains supported for compatibility in this script, but operators should consider VLESS with encryption for new deployments.

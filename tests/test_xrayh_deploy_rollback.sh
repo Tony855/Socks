@@ -19,12 +19,19 @@ printf '%s\n' "$*" >> "$SYSTEMCTL_CALL_LOG"
 if [[ "$1" == daemon-reload && "${FAIL_SYSTEMCTL_DAEMON_RELOAD:-0}" == 1 ]]; then exit 1; fi
 if [[ "$1" == enable && "${FAIL_SYSTEMCTL_ENABLE:-0}" == 1 ]]; then exit 1; fi
 if [[ "$1" == restart && "${FAIL_SYSTEMCTL_RESTART:-0}" == 1 ]]; then exit 1; fi
-if [[ "$1" == is-active ]]; then exit 0; fi
+if [[ "$1" == is-active ]]; then
+  if [[ "${FAIL_SYSTEMCTL_IS_ACTIVE_AFTER_FIRST:-0}" == 1 ]]; then
+    count="$(grep -c '^is-active' "$SYSTEMCTL_CALL_LOG" || true)"
+    (( count < 2 )) || exit 1
+  fi
+  exit 0
+fi
 exit 0
 MOCK
 chmod +x "$tmp/bin/systemctl"
 cat > "$tmp/bin/mv" <<'MOCK_MV'
 #!/usr/bin/env bash
+if [[ "${FAIL_CONFIG_MV:-0}" == 1 && "${3:-}" == "${CONFIG_FILE:-}" ]]; then exit 1; fi
 if [[ "${FAIL_SERVICE_MV:-0}" == 1 && "${3:-}" == "${SERVICE_FILE:-}" ]]; then exit 1; fi
 exec /bin/mv "$@"
 MOCK_MV
@@ -62,6 +69,15 @@ export PATH="$tmp/bin:$PATH"
 export SYSTEMCTL_CALL_LOG="$tmp/systemctl.log"
 : > "$SYSTEMCTL_CALL_LOG"
 
+# Public plaintext ingress requires an explicit operator security acknowledgment.
+unset INBOUND_SECURITY_ACK
+if write_config_and_restart > "$tmp/security-ack.log" 2>&1; then
+  echo 'FAIL: deployment accepted public ingress without security acknowledgment' >&2
+  exit 1
+fi
+grep -Fq '公网入站未启用 TLS' "$tmp/security-ack.log" || { echo 'FAIL: missing security acknowledgment was not explained' >&2; exit 1; }
+export INBOUND_SECURITY_ACK=1
+
 # Bypass only host-specific address discovery and the real Xray binary.
 is_local_ipv4() { return 0; }
 is_local_ipv6() { return 0; }
@@ -71,8 +87,12 @@ check_xray_listener() {
   printf 'listener-check\\n' >> "$SYSTEMCTL_CALL_LOG"
   [[ "${FAIL_XRAY_LISTENER:-0}" != 1 ]]
 }
+check_xray_egress() {
+  printf 'egress-check\n' >> "$SYSTEMCTL_CALL_LOG"
+  [[ "${FAIL_XRAY_EGRESS:-0}" != 1 ]]
+}
 INBOUND_PROTOCOL=socks
-INBOUND_IPV4=203.0.113.10
+INBOUND_IPV4=8.8.8.8
 INBOUND_PORT=21080
 INBOUND_USER=test
 INBOUND_PASS=test
@@ -190,10 +210,29 @@ fi
 echo 'PASS: service-unit move failure restored config and cleaned temporary backup'
 unset FAIL_SERVICE_MV
 
+# Config replacement failure must leave the previous deployment untouched and clean staged files.
+# Earlier deliberate rollback-failure cases retain recovery backups; compare against the
+# pre-test set so this assertion only detects a backup leaked by this operation.
+before_config_backups="$(find "$CONFIG_DIR" -maxdepth 1 -name 'config.json.bak.*' -print | sort)"
+export FAIL_CONFIG_MV=1
+printf 'old-config\n' > "$CONFIG_FILE"
+printf 'old-service\n' > "$SERVICE_FILE"
+if write_config_and_restart > "$tmp/config-move-failure.log" 2>&1; then
+  echo 'FAIL: deployment unexpectedly succeeded when config replacement failed' >&2
+  exit 1
+fi
+grep -Fxq 'old-config' "$CONFIG_FILE" || { echo 'FAIL: config replacement failure changed old config' >&2; exit 1; }
+grep -Fxq 'old-service' "$SERVICE_FILE" || { echo 'FAIL: config replacement failure changed old service' >&2; exit 1; }
+! compgen -G "$CONFIG_DIR/.config.*.json" >/dev/null || { echo 'FAIL: config replacement failure left staged config' >&2; exit 1; }
+after_config_backups="$(find "$CONFIG_DIR" -maxdepth 1 -name 'config.json.bak.*' -print | sort)"
+[[ "$after_config_backups" == "$before_config_backups" ]] || { echo 'FAIL: config replacement failure leaked a new backup' >&2; exit 1; }
+echo 'PASS: config replacement failure preserved prior deployment and cleaned staged files'
+unset FAIL_CONFIG_MV
+
 # If config restoration itself fails after service-unit move failure, preserve the backup and report it.
 export FAIL_SERVICE_MV=1 FAIL_CONFIG_RESTORE=1
-printf 'old-config\\n' > "$CONFIG_FILE"
-printf 'old-service\\n' > "$SERVICE_FILE"
+printf 'old-config\n' > "$CONFIG_FILE"
+printf 'old-service\n' > "$SERVICE_FILE"
 if write_config_and_restart > "$tmp/move-restore-failure.log" 2>&1; then
   echo 'FAIL: deployment unexpectedly succeeded when config restoration failed' >&2
   exit 1
@@ -263,6 +302,36 @@ grep -Fq 'systemd active 但本地 TCP 监听不可用' "$tmp/listener-failure.l
 echo 'PASS: listener health failure triggered rollback and restored prior deployment'
 unset FAIL_XRAY_LISTENER
 
+# An IPv6 egress failure must also restore the prior deployment.
+unset FAIL_SYSTEMCTL_ENABLE FAIL_SYSTEMCTL_DAEMON_RELOAD FAIL_SYSTEMCTL_RESTART
+export FAIL_XRAY_EGRESS=1
+printf 'old-config\n' > "$CONFIG_FILE"
+printf 'old-service\n' > "$SERVICE_FILE"
+if write_config_and_restart > "$tmp/egress-failure.log" 2>&1; then
+  echo 'FAIL: deployment unexpectedly succeeded when IPv6 egress verification failed' >&2
+  exit 1
+fi
+grep -Fxq 'old-config' "$CONFIG_FILE" || { echo 'FAIL: egress failure did not restore old config' >&2; cat "$tmp/egress-failure.log" >&2; cat "$CONFIG_FILE" >&2; exit 1; }
+grep -Fxq 'old-service' "$SERVICE_FILE" || { echo 'FAIL: egress failure did not restore old service' >&2; cat "$tmp/egress-failure.log" >&2; cat "$SERVICE_FILE" >&2; exit 1; }
+grep -Fq 'IPv6 代理端到端出口验证失败' "$tmp/egress-failure.log" || { echo 'FAIL: egress failure reason was not reported' >&2; exit 1; }
+echo 'PASS: IPv6 egress failure triggered rollback and restored prior deployment'
+unset FAIL_XRAY_EGRESS
+
+# A restored old unit is not considered healthy until systemd reports it active.
+export FAIL_XRAY_EGRESS=1 FAIL_SYSTEMCTL_IS_ACTIVE_AFTER_FIRST=1
+: > "$SYSTEMCTL_CALL_LOG"
+printf 'old-config\n' > "$CONFIG_FILE"
+printf 'old-service\n' > "$SERVICE_FILE"
+if write_config_and_restart > "$tmp/old-service-active-failure.log" 2>&1; then
+  echo 'FAIL: deployment unexpectedly succeeded after old service active check failed' >&2
+  exit 1
+fi
+grep -Fq '旧服务恢复启动或 active 状态验证失败' "$tmp/old-service-active-failure.log" || { echo 'FAIL: rollback did not verify restored service active state' >&2; cat "$tmp/old-service-active-failure.log" >&2; exit 1; }
+old_config_backup="$(sed -n 's/.*旧配置备份保留在：//p' "$tmp/old-service-active-failure.log" | tail -n 1)"
+[[ -n "$old_config_backup" && -f "$old_config_backup" ]] || { echo 'FAIL: rollback recovery backup was not retained after old service active failure' >&2; exit 1; }
+echo 'PASS: rollback verifies restored old service active state and retains recovery backup on failure'
+unset FAIL_XRAY_EGRESS FAIL_SYSTEMCTL_IS_ACTIVE_AFTER_FIRST
+
 # First-install failure must remove candidate files because no previous deployment exists.
 unset FAIL_SYSTEMCTL_RESTART
 export FAIL_SYSTEMCTL_ENABLE=1
@@ -275,6 +344,7 @@ fi
 [[ ! -e "$CONFIG_FILE" ]] || { echo 'FAIL: first-install rollback left candidate config behind' >&2; exit 1; }
 [[ ! -e "$SERVICE_FILE" ]] || { echo 'FAIL: first-install rollback left candidate service unit behind' >&2; exit 1; }
 grep -Fxq 'disable xrayH-ipv6.service' "$SYSTEMCTL_CALL_LOG" || { echo 'FAIL: first-install rollback did not disable candidate service' >&2; exit 1; }
+grep -Fxq 'stop xrayH-ipv6.service' "$SYSTEMCTL_CALL_LOG" || { echo 'FAIL: first-install rollback did not stop candidate service' >&2; exit 1; }
 echo 'PASS: first-install failure removed candidate files and disabled candidate service'
 
 grep -Fq 'backup="$CONFIG_FILE.bak.' "$script" && grep -Fq 'H%M%S).${BASHPID}"' "$script" || { echo 'FAIL: backup path must include a timestamp and PID suffix' >&2; exit 1; }
