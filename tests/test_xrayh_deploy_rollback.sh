@@ -315,6 +315,7 @@ unset FAIL_XRAY_EGRESS
 
 # A restored old unit is not considered healthy until systemd reports it active.
 export FAIL_XRAY_EGRESS=1 FAIL_SYSTEMCTL_IS_ACTIVE_AFTER_FIRST=1
+: > "$SYSTEMCTL_CALL_LOG"
 printf 'old-config\n' > "$CONFIG_FILE"
 printf 'old-service\n' > "$SERVICE_FILE"
 if write_config_and_restart > "$tmp/old-service-active-failure.log" 2>&1; then
