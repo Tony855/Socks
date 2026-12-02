@@ -167,7 +167,11 @@ for proto in socks http vmess; do
    # Redirect log paths to the temporary test directory; CI should not need /var/log privileges or files.
    jq --arg access "$tmp/access.log" --arg error "$tmp/error.log" '.log.access=$access | .log.error=$error' "$tmp/$proto.json" > "$tmp/$proto.validate.json" || fail "$proto validation config preparation"
    touch "$tmp/access.log" "$tmp/error.log"
-   "$XRAY_BIN" run -test -config "$tmp/$proto.validate.json" || fail "$proto rejected by real Xray Core"
+   xray_test_output="$("$XRAY_BIN" run -test -config "$tmp/$proto.validate.json" 2>&1)" || { printf '%s\\n' "$xray_test_output" >&2; fail "$proto rejected by real Xray Core"; }
+   if grep -Eq 'outbound.targetStrategy|freedom.domainStrategy' <<<"$xray_test_output"; then
+     printf '%s\\n' "$xray_test_output" >&2
+     fail "$proto config uses a deprecated IPv6 strategy placement"
+   fi
  fi
  pass=$((pass+1))
 done
