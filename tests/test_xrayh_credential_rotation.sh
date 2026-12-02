@@ -43,7 +43,9 @@ with open(os.path.join(clients,"client-all.json"),"w") as f: json.dump({"inbound
 os.chmod(clients,0o700)
 for n in os.listdir(clients): os.chmod(os.path.join(clients,n),0o600)
 PY
+: > "$FAIL_RESTART_ONCE"
 rotate_credentials > "$tmp/credentials.out"
+rm -f "$FAIL_RESTART_ONCE"
 grep -q '^username=' "$tmp/credentials.out"
 grep -q '^password=' "$tmp/credentials.out"
 grep -q '^uuid=' "$tmp/credentials.out"
