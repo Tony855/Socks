@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # XrayH IPv6 Batch: one public IPv4 ingress, automatically discovered IPv6 egress pool.
-# Version: 2.5.0
+# Version: 2.6.0
 set -Eeuo pipefail
 umask 077
 
-VERSION="2.5.0"
+VERSION="2.6.0"
 CONFIG_DIR="/etc/xrayH-ipv6-batch"
 MANAGER_SETTINGS_FILE="$CONFIG_DIR/manager.env"
 CONFIG_FILE="$CONFIG_DIR/config.json"
@@ -61,7 +61,7 @@ load_manager_settings(){
 load_manager_settings
 usage(){
 cat <<'EOF'
-XrayH IPv6 Batch 2.5.0
+XrayH IPv6 Batch 2.6.0
 自动读取网卡全部可用公网 IPv6：每个 IPv6 对应一个独立入站端口。
 所有客户端连接同一公网 IPv4，使用不同端口选择不同 IPv6 出口。
 
@@ -770,6 +770,7 @@ instance_lifecycle(){
      ! cp -a "$CLIENT_CONFIG_DIR/." "$stage/clients/"; then
     rm -rf "$stage" "$backup"; log "暂存现有配置失败，未修改运行服务"; return 1
   fi
+  if [[ -L "$DISABLED_FILE" ]]; then rm -rf "$stage" "$backup"; log "disabled.tsv 不允许是符号链接"; return 1; fi
   if [[ -f "$DISABLED_FILE" ]]; then cp -a "$DISABLED_FILE" "$stage/disabled.tsv"; else : > "$stage/disabled.tsv"; fi
   chmod 0600 "$stage/disabled.tsv"
   if ! python3 - "$action" "$instance" "$stage/config.json" "$stage/config.json.instances" "$stage/disabled.tsv" "$stage/clients" <<'PY'
