@@ -126,7 +126,7 @@ install_xray_core(){
  staged_version="$("$tmp_dir/xray" version 2>/dev/null | head -n 1 | awk '{print $2}')"
  if [[ "$staged_version" != "26.11.9" ]]; then
    rm -rf "$tmp_dir"
-   die "Xray 核心版本不匹配，期望 26.11.9，实际 \${staged_version:-unknown}"
+   die "Xray 核心版本不匹配，期望 26.11.9，实际 ${staged_version:-unknown}"
  fi
  install -d -o root -g root -m 0755 /usr/local/bin
  local install_tmp
