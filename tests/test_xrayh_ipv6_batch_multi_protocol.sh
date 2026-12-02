@@ -56,7 +56,7 @@ for protocol in socks http vmess; do
   [[ "${VALID_PROTOCOLS[0]}" == "$protocol" ]]
 done
 PROTOCOLS="socks,socks"
-if validate_protocols >/dev/null 2>&1; then echo "duplicate protocol accepted" >&2; exit 1; fi
+if (validate_protocols) >/dev/null 2>&1; then echo "duplicate protocol accepted" >&2; exit 1; fi
 PROTOCOLS="socks,unknown"
-if validate_protocols >/dev/null 2>&1; then echo "unknown protocol accepted" >&2; exit 1; fi
+if (validate_protocols) >/dev/null 2>&1; then echo "unknown protocol accepted" >&2; exit 1; fi
 echo "XrayH batch multi-protocol and bundled-client tests passed"
