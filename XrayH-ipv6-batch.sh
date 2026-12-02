@@ -19,7 +19,6 @@ USERNAME="${USERNAME:-}"
 PASSWORD="${PASSWORD:-}"
 EGRESS_STRATEGY="${EGRESS_STRATEGY:-ForceIPv6}"
 MAX_INSTANCES="${MAX_INSTANCES:-256}"
-SECURITY_ACK="${INBOUND_SECURITY_ACK:-0}"
 OLD_ENABLED=0
 OLD_ACTIVE=0
 CANDIDATES=()
@@ -45,11 +44,10 @@ XrayH IPv6 Batch 2.0.0
   EGRESS_STRATEGY   ForceIPv6（默认）或 UseIPv6
   MAX_INSTANCES     最大实例数，默认 256
   XRAY_BIN          Xray 二进制绝对路径
-  INBOUND_SECURITY_ACK=1 确认已配置防火墙来源 IP 白名单
 
 示例：
   sudo ./XrayH-ipv6-batch.sh --scan
-  sudo INBOUND_SECURITY_ACK=1 ./XrayH-ipv6-batch.sh --install
+  sudo ./XrayH-ipv6-batch.sh --install
 EOF
 }
 need_root(){ [[ $EUID -eq 0 ]] || die "请使用 root 运行"; }
@@ -159,7 +157,6 @@ preflight_install(){
  need_root
  deps
  resolve_xray
- [[ "$SECURITY_ACK" == 1 ]] || die "安全确认未通过：先在主机防火墙及云安全组配置可信客户端来源 IP 白名单，再设置 INBOUND_SECURITY_ACK=1"
  [[ "$PROTOCOL" == socks || "$PROTOCOL" == http ]] || die "PROTOCOL 只支持 socks/http"
  valid_port "$PORT_BASE" || die "PORT_BASE 必须在 1024-65535"
  [[ "$EGRESS_STRATEGY" == ForceIPv6 || "$EGRESS_STRATEGY" == UseIPv6 ]] || die "EGRESS_STRATEGY 无效"
@@ -240,6 +237,7 @@ install_all(){
  deps
  resolve_xray
  preflight_install
+ log "安全提示：入站使用账号密码认证，但 SOCKS/HTTP 流量不含 TLS；建议在主机防火墙和云安全组限制可信客户端来源 IP。安装器不会修改现有防火墙规则。"
  discover_pool
  log "生成部署计划"
  show_plan
