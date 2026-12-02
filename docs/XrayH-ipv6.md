@@ -12,7 +12,7 @@ Version: `1.2.0` (release candidate)
 → `freedom` 直连出站，`sendThrough` 指定本机公网 IPv6 地址
 → 目标网站；响应沿连接返回客户端。
 
-**IPv4 只作为客户端入口，出站明确绑定 IPv6 源地址；不存在上游代理或 IPv4 上游地址。** 脚本要求 IPv4 和 IPv6 都是本机网卡上已配置的公网地址。目标网站必须有可用 IPv6 地址；DNS 目标地址策略由 outbound 的 `targetStrategy` 控制：`UseIPv6` 优先 IPv6，`ForceIPv6` 强制使用 IPv6，IPv4-only 目标在强制模式下无法连接。默认采用 `ForceIPv6`。
+**IPv4 只作为客户端入口，出站明确绑定 IPv6 源地址；不存在上游代理或 IPv4 上游地址。** 本机绑定模式要求公网 IPv4 配置在本机网卡；NAT 模式允许公网 IPv4 是上游映射地址，本机只绑定实际本地 IPv4。IPv6 出站源地址必须配置在本机网卡。目标网站必须有可用 IPv6 地址；DNS 目标地址策略由 outbound 的 `targetStrategy` 控制：`UseIPv6` 优先 IPv6，`ForceIPv6` 强制使用 IPv6，IPv4-only 目标在强制模式下无法连接。默认采用 `ForceIPv6`。
 
 ## 支持
 
