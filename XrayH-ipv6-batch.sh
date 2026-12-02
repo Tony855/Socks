@@ -6,6 +6,7 @@ umask 077
 
 VERSION="2.2.0"
 CONFIG_DIR="/etc/xrayH-ipv6-batch"
+MANAGER_SETTINGS_FILE="$CONFIG_DIR/manager.env"
 CONFIG_FILE="$CONFIG_DIR/config.json"
 SERVICE_FILE="/etc/systemd/system/xrayH-ipv6-batch.service"
 LOG_DIR="/var/log/xrayH-ipv6-batch"
@@ -14,6 +15,13 @@ CLIENT_CONFIG_DIR="$CONFIG_DIR/clients"
 XRAY_BIN="${XRAY_BIN:-}"
 PUBLIC_IPV4="${PUBLIC_IPV4:-}"
 LISTEN_IPV4="${LISTEN_IPV4:-}"
+ENV_PORT_BASE_SET="${PORT_BASE+x}"
+ENV_PROTOCOLS_SET="${PROTOCOLS+x}"
+ENV_MAX_INSTANCES_SET="${MAX_INSTANCES+x}"
+ENV_PROBE_JOBS_SET="${IPV6_PROBE_JOBS+x}"
+ENV_PROBE_CONNECT_SET="${IPV6_PROBE_CONNECT_TIMEOUT+x}"
+ENV_PROBE_TIMEOUT_SET="${IPV6_PROBE_TIMEOUT+x}"
+ENV_PROBE_TOTAL_SET="${IPV6_PROBE_TOTAL_TIMEOUT+x}"
 PORT_BASE="${PORT_BASE:-21080}"
 PROTOCOL="${PROTOCOL:-socks}"
 PROTOCOLS="${PROTOCOLS:-$PROTOCOL}"
@@ -34,6 +42,22 @@ VALID_PROTOCOLS=()
 
 log(){ printf '[XrayH-batch] %s\n' "$*"; }
 die(){ log "错误：$*" >&2; exit 1; }
+load_manager_settings(){
+ [[ -f "$MANAGER_SETTINGS_FILE" && ! -L "$MANAGER_SETTINGS_FILE" ]] || return 0
+ local key value
+ while IFS='=' read -r key value; do
+   case "$key" in
+     PORT_BASE) [[ -n "$ENV_PORT_BASE_SET" ]] || PORT_BASE="$value" ;;
+     PROTOCOLS) [[ -n "$ENV_PROTOCOLS_SET" ]] || PROTOCOLS="$value" ;;
+     MAX_INSTANCES) [[ -n "$ENV_MAX_INSTANCES_SET" ]] || MAX_INSTANCES="$value" ;;
+     IPV6_PROBE_JOBS) [[ -n "$ENV_PROBE_JOBS_SET" ]] || IPV6_PROBE_JOBS="$value" ;;
+     IPV6_PROBE_CONNECT_TIMEOUT) [[ -n "$ENV_PROBE_CONNECT_SET" ]] || IPV6_PROBE_CONNECT_TIMEOUT="$value" ;;
+     IPV6_PROBE_TIMEOUT) [[ -n "$ENV_PROBE_TIMEOUT_SET" ]] || IPV6_PROBE_TIMEOUT="$value" ;;
+     IPV6_PROBE_TOTAL_TIMEOUT) [[ -n "$ENV_PROBE_TOTAL_SET" ]] || IPV6_PROBE_TOTAL_TIMEOUT="$value" ;;
+   esac
+ done < "$MANAGER_SETTINGS_FILE"
+}
+load_manager_settings
 usage(){
 cat <<'EOF'
 XrayH IPv6 Batch 2.2.0
@@ -518,6 +542,59 @@ show_client_files(){
     -printf '%f\t%k KB\t权限 %m\n' | sort
   printf '\n目录：%s\n' "$CLIENT_CONFIG_DIR"
 }
+save_manager_settings(){
+ install -d -o root -g root -m 0700 "$CONFIG_DIR"
+ local tmp
+ tmp="$(mktemp "$CONFIG_DIR/.manager.env.XXXXXX")" || return 1
+ {
+   printf 'PORT_BASE=%s\n' "$PORT_BASE"
+   printf 'PROTOCOLS=%s\n' "$PROTOCOLS"
+   printf 'MAX_INSTANCES=%s\n' "$MAX_INSTANCES"
+   printf 'IPV6_PROBE_JOBS=%s\n' "$IPV6_PROBE_JOBS"
+   printf 'IPV6_PROBE_CONNECT_TIMEOUT=%s\n' "$IPV6_PROBE_CONNECT_TIMEOUT"
+   printf 'IPV6_PROBE_TIMEOUT=%s\n' "$IPV6_PROBE_TIMEOUT"
+   printf 'IPV6_PROBE_TOTAL_TIMEOUT=%s\n' "$IPV6_PROBE_TOTAL_TIMEOUT"
+ } > "$tmp"
+ chmod 0600 "$tmp" || { rm -f "$tmp"; return 1; }
+ mv -f "$tmp" "$MANAGER_SETTINGS_FILE" || { rm -f "$tmp"; return 1; }
+}
+settings_menu(){
+ need_root
+ local old_port="$PORT_BASE" old_protocols="$PROTOCOLS" old_max="$MAX_INSTANCES"
+ local old_jobs="$IPV6_PROBE_JOBS" old_connect="$IPV6_PROBE_CONNECT_TIMEOUT"
+ local old_timeout="$IPV6_PROBE_TIMEOUT" old_total="$IPV6_PROBE_TOTAL_TIMEOUT"
+ local value
+ printf '\n修改下一次部署使用的参数（不会立即重建当前服务）\n'
+ read -r -p "起始端口 [$PORT_BASE]: " value || { PORT_BASE="$old_port"; PROTOCOLS="$old_protocols"; MAX_INSTANCES="$old_max"; IPV6_PROBE_JOBS="$old_jobs"; IPV6_PROBE_CONNECT_TIMEOUT="$old_connect"; IPV6_PROBE_TIMEOUT="$old_timeout"; IPV6_PROBE_TOTAL_TIMEOUT="$old_total"; return 0; }
+ [[ -z "$value" ]] || PORT_BASE="$value"
+ read -r -p "协议列表 socks,http,vmess [$PROTOCOLS]: " value || { PORT_BASE="$old_port"; PROTOCOLS="$old_protocols"; MAX_INSTANCES="$old_max"; IPV6_PROBE_JOBS="$old_jobs"; IPV6_PROBE_CONNECT_TIMEOUT="$old_connect"; IPV6_PROBE_TIMEOUT="$old_timeout"; IPV6_PROBE_TOTAL_TIMEOUT="$old_total"; return 0; }
+ [[ -z "$value" ]] || PROTOCOLS="$value"
+ read -r -p "最大实例数 [$MAX_INSTANCES]: " value || { PORT_BASE="$old_port"; PROTOCOLS="$old_protocols"; MAX_INSTANCES="$old_max"; IPV6_PROBE_JOBS="$old_jobs"; IPV6_PROBE_CONNECT_TIMEOUT="$old_connect"; IPV6_PROBE_TIMEOUT="$old_timeout"; IPV6_PROBE_TOTAL_TIMEOUT="$old_total"; return 0; }
+ [[ -z "$value" ]] || MAX_INSTANCES="$value"
+ read -r -p "IPv6 并发数 1-64 [$IPV6_PROBE_JOBS]: " value || { PORT_BASE="$old_port"; PROTOCOLS="$old_protocols"; MAX_INSTANCES="$old_max"; IPV6_PROBE_JOBS="$old_jobs"; IPV6_PROBE_CONNECT_TIMEOUT="$old_connect"; IPV6_PROBE_TIMEOUT="$old_timeout"; IPV6_PROBE_TOTAL_TIMEOUT="$old_total"; return 0; }
+ [[ -z "$value" ]] || IPV6_PROBE_JOBS="$value"
+ read -r -p "连接超时秒数 [$IPV6_PROBE_CONNECT_TIMEOUT]: " value || { PORT_BASE="$old_port"; PROTOCOLS="$old_protocols"; MAX_INSTANCES="$old_max"; IPV6_PROBE_JOBS="$old_jobs"; IPV6_PROBE_CONNECT_TIMEOUT="$old_connect"; IPV6_PROBE_TIMEOUT="$old_timeout"; IPV6_PROBE_TOTAL_TIMEOUT="$old_total"; return 0; }
+ [[ -z "$value" ]] || IPV6_PROBE_CONNECT_TIMEOUT="$value"
+ read -r -p "单地址检测超时秒数 [$IPV6_PROBE_TIMEOUT]: " value || { PORT_BASE="$old_port"; PROTOCOLS="$old_protocols"; MAX_INSTANCES="$old_max"; IPV6_PROBE_JOBS="$old_jobs"; IPV6_PROBE_CONNECT_TIMEOUT="$old_connect"; IPV6_PROBE_TIMEOUT="$old_timeout"; IPV6_PROBE_TOTAL_TIMEOUT="$old_total"; return 0; }
+ [[ -z "$value" ]] || IPV6_PROBE_TIMEOUT="$value"
+ read -r -p "整批检测等待上限秒数 [$IPV6_PROBE_TOTAL_TIMEOUT]: " value || { PORT_BASE="$old_port"; PROTOCOLS="$old_protocols"; MAX_INSTANCES="$old_max"; IPV6_PROBE_JOBS="$old_jobs"; IPV6_PROBE_CONNECT_TIMEOUT="$old_connect"; IPV6_PROBE_TIMEOUT="$old_timeout"; IPV6_PROBE_TOTAL_TIMEOUT="$old_total"; return 0; }
+ [[ -z "$value" ]] || IPV6_PROBE_TOTAL_TIMEOUT="$value"
+ if ! ( valid_port "$PORT_BASE" && [[ "$MAX_INSTANCES" =~ ^[1-9][0-9]*$ ]] && validate_protocols && validate_probe_settings && (( 10#$PORT_BASE + 10#$MAX_INSTANCES * ${#VALID_PROTOCOLS[@]} - 1 <= 65535 )) ); then
+   PORT_BASE="$old_port"; PROTOCOLS="$old_protocols"; MAX_INSTANCES="$old_max"
+   IPV6_PROBE_JOBS="$old_jobs"; IPV6_PROBE_CONNECT_TIMEOUT="$old_connect"
+   IPV6_PROBE_TIMEOUT="$old_timeout"; IPV6_PROBE_TOTAL_TIMEOUT="$old_total"
+   log "参数无效，已恢复原值；设置未保存"
+   return 1
+ fi
+ save_manager_settings || {
+   PORT_BASE="$old_port"; PROTOCOLS="$old_protocols"; MAX_INSTANCES="$old_max"
+   IPV6_PROBE_JOBS="$old_jobs"; IPV6_PROBE_CONNECT_TIMEOUT="$old_connect"
+   IPV6_PROBE_TIMEOUT="$old_timeout"; IPV6_PROBE_TOTAL_TIMEOUT="$old_total"
+   log "设置保存失败，已恢复原值"
+   return 1
+ }
+ log "参数已保存；下次安装/初始化时生效"
+}
 show_logs(){
   need_root
   command -v journalctl >/dev/null 2>&1 || die "缺少 journalctl"
@@ -540,7 +617,8 @@ interactive_menu(){
     printf '  5. 查看服务日志\n'
     printf '  6. 查看客户端配置文件\n'
     printf '  7. 查看当前检测参数\n'
-    printf '  8. 命令行帮助\n'
+    printf '  8. 修改并保存部署参数\n'
+    printf '  9. 命令行帮助\n'
     printf '  0. 退出\n'
     printf '====================================================\n'
     read -r -p '请输入菜单编号: ' choice || { printf '\n'; return 0; }
@@ -563,7 +641,8 @@ interactive_menu(){
           "$IPV6_PROBE_JOBS" "$IPV6_PROBE_CONNECT_TIMEOUT" "$IPV6_PROBE_TIMEOUT" \
           "$IPV6_PROBE_TOTAL_TIMEOUT" "$MAX_INSTANCES" "$PORT_BASE" "$PROTOCOLS"
         ;;
-      8) usage ;;
+      8) settings_menu ;;
+      9) usage ;;
       0) return 0 ;;
       *) log "无效选项，请重新选择" ;;
     esac
