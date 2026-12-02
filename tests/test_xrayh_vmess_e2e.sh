@@ -39,7 +39,7 @@ valid_ipv4_bind() { [[ "$1" == 127.0.0.1 ]]; }
 INBOUND_PROTOCOL=vmess INBOUND_IPV4=127.0.0.1 INBOUND_LISTEN_IPV4=127.0.0.1
 INBOUND_PORT="$server_port" INBOUND_UUID="$uuid" INBOUND_USER="" INBOUND_PASS=""
 EGRESS_IPV6=::1 EGRESS_STRATEGY=ForceIPv6 IPV4_MODE=local
-generate_config | jq --arg a "$tmp/access" --arg e "$tmp/error" '.log.access=$a|.log.error=$e' > "$tmp/server.json"
+generate_config | jq '.log={loglevel:"debug"}' > "$tmp/server.json"
 "$xray_bin" run -test -config "$tmp/server.json"
 "$xray_bin" run -config "$tmp/server.json" >"$tmp/server.log" 2>&1 & pids+=("$!")
 python3 - "$server_port" <<'PY'
@@ -66,6 +66,6 @@ for _ in range(100):
 else:sys.exit("VMess client SOCKS listener failed")
 PY
 got="$(curl -fsS --max-time 12 --proxy "socks5h://127.0.0.1:$client_port" "http://[::1]:$echo_port/")" || {
- cat "$tmp/server.log" "$tmp/client.log" "$tmp/server-error.log" "$tmp/server-access.log" >&2; exit 1; }
+ cat "$tmp/server.log" "$tmp/client.log" >&2; exit 1; }
 [[ "$got" == vmess-e2e-ipv6-ok ]] || { echo "Unexpected response: $got" >&2; exit 1; }
 echo "PASS: real Xray VMess client -> IPv4 server ingress -> IPv6-only target (::1)"
