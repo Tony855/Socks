@@ -66,7 +66,7 @@ EGRESS_IPV6=2001:4860:4860::8888
 grep -Fq 'if ! "$XRAY_BIN" run -test -config "$temp"; then' "$script" || fail 'must validate config before replacement'
 grep -Fq 'mv -f "$temp" "$CONFIG_FILE"' "$script" || fail 'config replacement must be atomic'
 grep -Fq 'sendThrough:$ipv6' "$script" || fail 'egress must bind selected IPv6 source'
-grep -Fq 'settings:{targetStrategy:$strategy}' "$script" || fail 'egress must use the outbound targetStrategy'
+grep -Fq 'sockopt:{domainStrategy:$strategy}' "$script" || fail 'egress must use the outbound targetStrategy'
 grep -Fq 'preflight_dependencies || return 1' "$script" || fail 'deployment must run dependency preflight'
 grep -Fq 'validate_xray_path || return 1' "$script" || fail 'deployment must validate Xray binary path'
 ! grep -Fq -- '--proxy-user' "$script" || fail 'proxy credentials must not be passed on curl command line'
@@ -127,7 +127,7 @@ pass=$((pass+2))
 EGRESS_STRATEGY=UseIPv6
 INBOUND_PROTOCOL=socks
 generate_config > "$tmp/use-ipv6.json" || fail 'UseIPv6 config generation'
-jq -e '.outbounds[0].settings.targetStrategy=="UseIPv6"' "$tmp/use-ipv6.json" >/dev/null || fail 'UseIPv6 strategy was not emitted'
+jq -e '.outbounds[0].streamSettings.sockopt.domainStrategy=="UseIPv6"' "$tmp/use-ipv6.json" >/dev/null || fail 'UseIPv6 strategy was not emitted'
 EGRESS_STRATEGY=ForceIPv6
 if EGRESS_STRATEGY=Invalid generate_config >/dev/null 2>&1; then fail 'unsupported IPv6 strategy accepted'; fi
 pass=$((pass+2))
@@ -159,7 +159,7 @@ for proto in socks http vmess; do
    (.outbounds[0].protocol=="freedom") and
    (.outbounds[0].tag=="direct-ipv6") and
    (.outbounds[0].sendThrough=="2001:4860:4860::8888") and
-   ((.outbounds[0].settings.targetStrategy=="ForceIPv6")) and
+   ((.outbounds[0].streamSettings.sockopt.domainStrategy=="ForceIPv6")) and
    (.routing.rules[0].outboundTag=="direct-ipv6") and
    (.routing.rules[0].inboundTag==["ipv4-in"])
  ' "$tmp/$proto.json" >/dev/null || fail "$proto architecture invariant"
