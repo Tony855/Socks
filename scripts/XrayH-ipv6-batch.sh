@@ -11,6 +11,7 @@ CONFIG_FILE="$CONFIG_DIR/config.json"
 SERVICE_FILE="/etc/systemd/system/xrayH-ipv6-batch.service"
 LOG_DIR="/var/log/xrayH-ipv6-batch"
 STATE_FILE="$CONFIG_DIR/instances.tsv"
+DISABLED_FILE="$CONFIG_DIR/disabled.tsv"
 CLIENT_CONFIG_DIR="$CONFIG_DIR/clients"
 XRAY_BIN="${XRAY_BIN:-}"
 PUBLIC_IPV4="${PUBLIC_IPV4:-}"
@@ -451,6 +452,7 @@ snapshot_deployment(){
  [[ -f "$CONFIG_DIR/config.json" ]] && cp -a "$CONFIG_DIR/config.json" "$backup_dir/config.json"
  [[ -d "$CLIENT_CONFIG_DIR" ]] && cp -a "$CLIENT_CONFIG_DIR" "$backup_dir/clients"
  [[ -f "$STATE_FILE" ]] && cp -a "$STATE_FILE" "$backup_dir/instances.tsv"
+ [[ -f "$DISABLED_FILE" ]] && cp -a "$DISABLED_FILE" "$backup_dir/disabled.tsv"
  [[ -f "$SERVICE_FILE" ]] && cp -a "$SERVICE_FILE" "$backup_dir/service"
 }
 restore_deployment(){
@@ -460,6 +462,7 @@ restore_deployment(){
  rm -rf "$CLIENT_CONFIG_DIR"
  [[ -d "$backup_dir/clients" ]] && cp -a "$backup_dir/clients" "$CLIENT_CONFIG_DIR"
  if [[ -f "$backup_dir/instances.tsv" ]]; then cp -a "$backup_dir/instances.tsv" "$STATE_FILE"; else rm -f "$STATE_FILE"; fi
+ if [[ -f "$backup_dir/disabled.tsv" ]]; then cp -a "$backup_dir/disabled.tsv" "$DISABLED_FILE"; else rm -f "$DISABLED_FILE"; fi
  if [[ -f "$backup_dir/service" ]]; then cp -a "$backup_dir/service" "$SERVICE_FILE"; else rm -f "$SERVICE_FILE"; fi
  systemctl daemon-reload || true
  if (( had_unit )); then
@@ -470,9 +473,10 @@ restore_deployment(){
  else systemctl disable xrayH-ipv6-batch.service >/dev/null 2>&1 || true; fi
 }
 activate_deployment(){
- local stage_dir="$1" config_tmp="$CONFIG_DIR/.config.new.${BASHPID}" state_tmp="$CONFIG_DIR/.instances.new.${BASHPID}" unit_tmp="$SERVICE_FILE.tmp.${BASHPID}" clients_tmp="$CONFIG_DIR/.clients.new.${BASHPID}"
+ local stage_dir="$1" config_tmp="$CONFIG_DIR/.config.new.${BASHPID}" state_tmp="$CONFIG_DIR/.instances.new.${BASHPID}" disabled_tmp="$CONFIG_DIR/.disabled.new.${BASHPID}" unit_tmp="$SERVICE_FILE.tmp.${BASHPID}" clients_tmp="$CONFIG_DIR/.clients.new.${BASHPID}"
  install -o root -g nogroup -m 0640 "$stage_dir/config.json" "$config_tmp" || return 1
  install -o root -g root -m 0600 "$stage_dir/config.json.instances" "$state_tmp" || return 1
+ if [[ -f "$stage_dir/disabled.tsv" ]]; then install -o root -g root -m 0600 "$stage_dir/disabled.tsv" "$disabled_tmp" || return 1; fi
  install -d -o root -g root -m 0700 "$clients_tmp" || return 1
  cp -a "$stage_dir/clients/." "$clients_tmp/" || return 1
  chmod 0700 "$clients_tmp" || return 1
@@ -500,6 +504,7 @@ UNIT
  chmod 0644 "$unit_tmp" || return 1
  mv -f "$config_tmp" "$CONFIG_DIR/config.json" || return 1
  mv -f "$state_tmp" "$STATE_FILE" || return 1
+ if [[ -f "$stage_dir/disabled.tsv" ]]; then mv -f "$disabled_tmp" "$DISABLED_FILE" || return 1; fi
  rm -rf "$CLIENT_CONFIG_DIR.old.${BASHPID}"
  if [[ -d "$CLIENT_CONFIG_DIR" ]]; then mv "$CLIENT_CONFIG_DIR" "$CLIENT_CONFIG_DIR.old.${BASHPID}" || return 1; fi
  mv "$clients_tmp" "$CLIENT_CONFIG_DIR" || return 1
@@ -550,6 +555,8 @@ install_all(){
  CONFIG_FILE="$DEPLOY_STAGE_DIR/config.json"
  generate_config
  generate_client_configs "$DEPLOY_STAGE_DIR/clients"
+ : > "$DEPLOY_STAGE_DIR/disabled.tsv"
+ chmod 0600 "$DEPLOY_STAGE_DIR/disabled.tsv"
  "$XRAY_BIN" run -test -config "$CONFIG_FILE" || die "Xray 服务端配置校验失败；现有服务未变更"
  # Validate the combined client configuration with the same Xray core before activation.
  "$XRAY_BIN" run -test -config "$DEPLOY_STAGE_DIR/clients/client-all.json" || die "Xray 整合客户端配置校验失败；现有服务未变更"
