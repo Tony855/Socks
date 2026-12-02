@@ -127,7 +127,7 @@ EGRESS_STRATEGY=ForceIPv6
 if EGRESS_STRATEGY=Invalid generate_config >/dev/null 2>&1; then fail 'unsupported IPv6 strategy accepted'; fi
 pass=$((pass+2))
 
-if bash "$script" --generate-test > "$tmp/generate-test.err" 2>&1; then fail '--generate-test accepted missing environment inputs'; fi
+if env -u INBOUND_PROTOCOL -u INBOUND_IPV4 -u INBOUND_PORT -u INBOUND_USER -u INBOUND_PASS -u INBOUND_UUID -u EGRESS_IPV6 bash "$script" --generate-test > "$tmp/generate-test.err" 2>&1; then fail '--generate-test accepted missing environment inputs'; fi
 grep -Fq -- '--generate-test 缺少环境变量' "$tmp/generate-test.err" || fail '--generate-test did not explain missing inputs'
 pass=$((pass+1))
 
