@@ -39,7 +39,9 @@ valid_ipv4_bind() { [[ "$1" == 127.0.0.1 ]]; }
 INBOUND_PROTOCOL=vmess INBOUND_IPV4=127.0.0.1 INBOUND_LISTEN_IPV4=127.0.0.1
 INBOUND_PORT="$server_port" INBOUND_UUID="$uuid" INBOUND_USER="" INBOUND_PASS=""
 EGRESS_IPV6=::1 EGRESS_STRATEGY=ForceIPv6 IPV4_MODE=local
-generate_config | jq '.log={loglevel:"debug"}' > "$tmp/server.json"
+# VMess inbound has an intentional default firewall blocking private IPs.
+# CI targets ::1, so allow only that exact loopback destination in this fixture.
+generate_config | jq '.log={loglevel:"debug"} | .outbounds[0].firewall=[{action:"allow",ip:["::1/128"]}]' > "$tmp/server.json"
 "$xray_bin" run -test -config "$tmp/server.json"
 "$xray_bin" run -config "$tmp/server.json" >"$tmp/server.log" 2>&1 & pids+=("$!")
 python3 - "$server_port" <<'PY'
