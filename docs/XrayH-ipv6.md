@@ -35,7 +35,7 @@ bash -n XrayH-ipv6.sh
 
 ## 限制与安全
 
-- SOCKS5/HTTP 入站本身不加密；认证不等于加密。公网使用时请配置防火墙来源限制，或选择有 TLS/安全传输的接入方式。
+- SOCKS5/HTTP/VMess 当前均未配置 TLS；认证不等于加密。公网部署必须先配置主机/云防火墙来源 IP 白名单，并在交互提示中输入 `YES` 确认风险；自动化部署需显式设置 `INBOUND_SECURITY_ACK=1`。更安全的生产方案应增加 TLS/安全传输层。
 - VMess 当前使用 TCP，脚本未配置 TLS/WS。不要把它视为默认安全的公网传输。
 - `UseIPv6` 是 IPv6 优先策略，不等于严格 IPv6-only；需要禁止 IPv4 回退时选择 `ForceIPv6`。
 - 服务以 `nobody` 运行，因此入站端口限制为 1024–65535，不授予绑定特权端口的额外 capability。
