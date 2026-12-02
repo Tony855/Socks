@@ -84,11 +84,10 @@ discover_public_ipv4(){
  return 1
 }
 discover_ipv6(){
- local line addr flags
+ local line addr
  CANDIDATES=()
  while IFS= read -r line; do
    addr="$(awk '{print $4}' <<<"$line" | cut -d/ -f1)"
-   flags=" $line "
    [[ "$line" == *" tentative "* || "$line" == *" dadfailed "* || "$line" == *" deprecated "* || "$line" == *" temporary "* ]] && continue
    python3 - "$addr" <<'PY' >/dev/null 2>&1 || continue
 import ipaddress,sys
@@ -117,6 +116,7 @@ validate_egress_pool(){
    (( ${#VALIDATED[@]} < MAX_INSTANCES )) || { log "达到 MAX_INSTANCES=$MAX_INSTANCES 上限"; break; }
  done
  (( ${#VALIDATED[@]} > 0 )) || die "没有通过路由及真实公网出口验证的 IPv6 地址"
+ (( 10#$PORT_BASE + ${#VALIDATED[@]} - 1 <= 65535 )) || die "IPv6 数量超出 TCP 端口范围"
 }
 scan(){
  discover_ipv6
