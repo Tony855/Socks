@@ -36,7 +36,7 @@ with open(server_path,"w") as f: json.dump({"inbounds":inbounds,"outbounds":[],"
 outbounds=[]
 for i,p in enumerate(protos):
     settings={"vnext":[{"address":"192.0.2.1","port":21080+i,"users":[{"id":"old-uuid","alterId":0}]}]} if p=="vmess" else {"servers":[{"address":"192.0.2.1","port":21080+i,"users":[{"user":"old-user","pass":"old-pass"}]}]}
-    outbounds.append({"protocol":p,"tag":f"out-{i}","settings":settings})
+    outbounds.append({"protocol":p,"tag":f"proxy-out-{i+1}","settings":settings})
 for i,p in enumerate(protos):
     with open(os.path.join(clients,f"client-{i+1:03}.json"),"w") as f: json.dump({"inbounds":[],"outbounds":[outbounds[i]],"routing":{"rules":[]}},f)
 with open(os.path.join(clients,"client-all.json"),"w") as f: json.dump({"inbounds":[],"outbounds":outbounds,"routing":{"rules":[]}},f)
