@@ -6,10 +6,10 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 command -v jq >/dev/null
 source "$script"
-[[ -n "$xray_bin_override" ]] && XRAY_BIN="$xray_bin_override"
+fail() { echo "FAIL: $*" >&2; exit 1; }
+if [[ -n "$xray_bin_override" ]]; then XRAY_BIN="$xray_bin_override"; fi
 [[ "$(bash "$script" --version)" == "1.2.0" ]] || fail 'XrayH version mismatch'
 pass=0
-fail() { echo "FAIL: $*" >&2; exit 1; }
 # Exercise the real listener probe against a temporary loopback TCP server.
 grep -Fq 'check_xray_listener() {' "$script" || fail 'listener health-check function missing'
 INBOUND_IPV4=127.0.0.1
@@ -65,6 +65,8 @@ grep -Fq 'if ! "$XRAY_BIN" run -test -config "$temp"; then' "$script" || fail 'm
 grep -Fq 'mv -f "$temp" "$CONFIG_FILE"' "$script" || fail 'config replacement must be atomic'
 grep -Fq 'sendThrough:$ipv6' "$script" || fail 'egress must bind selected IPv6 source'
 grep -Fq 'targetStrategy:$strategy' "$script" || fail 'egress must use the outbound targetStrategy'
+grep -Fq 'preflight_dependencies || return 1' "$script" || fail 'deployment must run dependency preflight'
+grep -Fq 'validate_xray_path || return 1' "$script" || fail 'deployment must validate Xray binary path'
 ! grep -Fq -- '--proxy-user' "$script" || fail 'proxy credentials must not be passed on curl command line'
 ! grep -Fq 'routing:{domainStrategy:' "$script" || fail 'routing domainStrategy must not contain outbound DNS policy'
 ! grep -Fq 'upstream-proxy' "$script" || fail 'upstream proxy chain must be removed'
