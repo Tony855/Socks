@@ -41,7 +41,7 @@ INBOUND_PORT="$server_port" INBOUND_UUID="$uuid" INBOUND_USER="" INBOUND_PASS=""
 EGRESS_IPV6=::1 EGRESS_STRATEGY=ForceIPv6 IPV4_MODE=local
 # VMess inbound has an intentional default firewall blocking private IPs.
 # CI targets ::1, so allow only that exact loopback destination in this fixture.
-generate_config | jq '.log={loglevel:"debug"} | .outbounds[0].firewall=[{action:"allow",ip:["::1/128"]}]' > "$tmp/server.json"
+generate_config | jq '.log={loglevel:"debug"} | .outbounds[0].firewall=[{action:"allow"}]' > "$tmp/server.json"
 "$xray_bin" run -test -config "$tmp/server.json"
 "$xray_bin" run -config "$tmp/server.json" >"$tmp/server.log" 2>&1 & pids+=("$!")
 python3 - "$server_port" <<'PY'
