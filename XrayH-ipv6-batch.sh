@@ -195,6 +195,7 @@ discover_pool(){
 }
 snapshot_deployment(){
  local backup_dir="$1"
+ [[ -d "$CLIENT_CONFIG_DIR" ]] && cp -a "$CLIENT_CONFIG_DIR" "$backup_dir/clients"
  [[ -f "$CONFIG_DIR/config.json" ]] && cp -a "$CONFIG_DIR/config.json" "$backup_dir/config.json"
  [[ -d "$CLIENT_CONFIG_DIR" ]] && cp -a "$CLIENT_CONFIG_DIR" "$backup_dir/clients"
  [[ -f "$STATE_FILE" ]] && cp -a "$STATE_FILE" "$backup_dir/instances.tsv"
@@ -204,6 +205,8 @@ restore_deployment(){
  local backup_dir="$1" had_unit="$2"
  systemctl stop xrayH-ipv6-batch.service >/dev/null 2>&1 || true
  if [[ -f "$backup_dir/config.json" ]]; then cp -a "$backup_dir/config.json" "$CONFIG_DIR/config.json"; else rm -f "$CONFIG_DIR/config.json"; fi
+ rm -rf "$CLIENT_CONFIG_DIR"
+ [[ -d "$backup_dir/clients" ]] && cp -a "$backup_dir/clients" "$CLIENT_CONFIG_DIR"
  rm -rf "$CLIENT_CONFIG_DIR"
  [[ -d "$backup_dir/clients" ]] && cp -a "$backup_dir/clients" "$CLIENT_CONFIG_DIR"
  if [[ -f "$backup_dir/instances.tsv" ]]; then cp -a "$backup_dir/instances.tsv" "$STATE_FILE"; else rm -f "$STATE_FILE"; fi
@@ -217,9 +220,12 @@ restore_deployment(){
  else systemctl disable xrayH-ipv6-batch.service >/dev/null 2>&1 || true; fi
 }
 activate_deployment(){
- local stage_dir="$1" config_tmp="$CONFIG_DIR/.config.new.$$" state_tmp="$CONFIG_DIR/.instances.new.$$" unit_tmp="$SERVICE_FILE.tmp.$$"
+ local stage_dir="$1" config_tmp="$CONFIG_DIR/.config.new.$" state_tmp="$CONFIG_DIR/.instances.new.$" unit_tmp="$SERVICE_FILE.tmp.$" clients_tmp="$CONFIG_DIR/.clients.new.$"
  install -o root -g nogroup -m 0640 "$stage_dir/config.json" "$config_tmp" || return 1
  install -o root -g root -m 0600 "$stage_dir/config.json.instances" "$state_tmp" || return 1
+ install -d -o root -g root -m 0700 "$clients_tmp" || return 1
+ cp -a "$stage_dir/clients/." "$clients_tmp/" || return 1
+ chmod 0700 "$clients_tmp" || return 1
  cat > "$unit_tmp" <<UNIT || return 1
 [Unit]
 Description=XrayH IPv4 ingress to automatic IPv6 pool
@@ -244,6 +250,10 @@ UNIT
  chmod 0644 "$unit_tmp" || return 1
  mv -f "$config_tmp" "$CONFIG_DIR/config.json" || return 1
  mv -f "$state_tmp" "$STATE_FILE" || return 1
+ rm -rf "$CLIENT_CONFIG_DIR.old.$"
+ if [[ -d "$CLIENT_CONFIG_DIR" ]]; then mv "$CLIENT_CONFIG_DIR" "$CLIENT_CONFIG_DIR.old.$" || return 1; fi
+ mv "$clients_tmp" "$CLIENT_CONFIG_DIR" || return 1
+ rm -rf "$CLIENT_CONFIG_DIR.old.$"
  mv -f "$unit_tmp" "$SERVICE_FILE" || return 1
  systemctl daemon-reload || return 1
  systemctl enable xrayH-ipv6-batch.service || return 1
