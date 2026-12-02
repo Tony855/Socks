@@ -86,6 +86,8 @@ XrayH IPv6 Batch 2.2.0
 示例：
   sudo ./XrayH-ipv6-batch.sh --scan
   sudo ./XrayH-ipv6-batch.sh --install
+
+首次安装会在 Debian/Ubuntu 上补齐依赖；缺少 Xray 时自动安装已校验的官方核心 v26.11.9（x86_64）。
 EOF
 }
 need_root(){ [[ $EUID -eq 0 ]] || die "请使用 root 运行"; }
@@ -95,12 +97,74 @@ deps(){
    command -v "$x" >/dev/null 2>&1 || die "缺少依赖：$x"
  done
 }
+install_xray_core(){
+ local arch version url expected_sha tmp_dir staged_version
+ arch="$(uname -m)"
+ case "$arch" in
+   x86_64|amd64) ;;
+   *) die "当前架构 $arch 尚无经过验证的 Xray 核心校验值；请手动安装 Xray 并设置 XRAY_BIN" ;;
+ esac
+ command -v unzip >/dev/null 2>&1 || die "缺少 unzip，无法安全安装 Xray 核心"
+ command -v sha256sum >/dev/null 2>&1 || die "缺少 sha256sum，无法校验 Xray 核心"
+ version="v26.11.9"
+ expected_sha="b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82"
+ url="https://github.com/XTLS/Xray-core/releases/download/$version/Xray-linux-64.zip"
+ tmp_dir="$(mktemp -d)" || die "无法创建 Xray 核心临时目录"
+ if ! curl -fsSL --retry 3 --connect-timeout 10 --max-time 300 "$url" -o "$tmp_dir/xray.zip"; then
+   rm -rf "$tmp_dir"
+   die "下载 Xray 核心失败：$url"
+ fi
+ if ! printf '%s  %s\n' "$expected_sha" "$tmp_dir/xray.zip" | sha256sum --check --status; then
+   rm -rf "$tmp_dir"
+   die "Xray 核心 SHA256 校验失败，拒绝安装"
+ fi
+ if ! unzip -p "$tmp_dir/xray.zip" xray > "$tmp_dir/xray"; then
+   rm -rf "$tmp_dir"
+   die "无法从官方压缩包提取 Xray 二进制"
+ fi
+ chmod 0755 "$tmp_dir/xray" || { rm -rf "$tmp_dir"; die "无法设置 Xray 核心执行权限"; }
+ staged_version="$("$tmp_dir/xray" version 2>/dev/null | head -n 1 | awk '{print $2}')"
+ if [[ "$staged_version" != "26.11.9" ]]; then
+   rm -rf "$tmp_dir"
+   die "Xray 核心版本不匹配，期望 26.11.9，实际 ${staged_version:-unknown}"
+ fi
+ install -d -o root -g root -m 0755 /usr/local/bin || { rm -rf "$tmp_dir"; die "无法创建 /usr/local/bin"; }
+ local install_tmp
+ install_tmp="$(mktemp /usr/local/bin/.xray.new.XXXXXX)" || { rm -rf "$tmp_dir"; die "无法创建核心安装暂存文件"; }
+ install -o root -g root -m 0755 "$tmp_dir/xray" "$install_tmp" || { rm -f "$install_tmp"; rm -rf "$tmp_dir"; die "无法写入 Xray 核心暂存文件"; }
+ mv -f "$install_tmp" /usr/local/bin/xray || { rm -f "$install_tmp"; rm -rf "$tmp_dir"; die "无法原子安装 Xray 核心"; }
+ rm -rf "$tmp_dir"
+ XRAY_BIN=/usr/local/bin/xray
+ log "已安装并校验 Xray 核心版本 26.11.9（SHA256 匹配）"
+}
 resolve_xray(){
  if [[ -z "$XRAY_BIN" ]]; then
    XRAY_BIN="$(command -v xray || true)"
    [[ -n "$XRAY_BIN" ]] || [[ ! -x /usr/local/bin/xray ]] || XRAY_BIN=/usr/local/bin/xray
+   if [[ -z "$XRAY_BIN" ]]; then
+     install_xray_core
+   fi
  fi
- [[ "$XRAY_BIN" == /* && -x "$XRAY_BIN" ]] || die "找不到可执行 Xray，请设置 XRAY_BIN"
+ [[ "$XRAY_BIN" == /* && -x "$XRAY_BIN" ]] || die "XRAY_BIN 指定的路径不存在或不可执行"
+}
+ensure_system_dependencies(){
+ local missing=0 x
+ for x in ip python3 curl systemctl install mktemp awk sed grep cut chmod chown cp mv \
+          unzip sha256sum find sort head; do
+   command -v "$x" >/dev/null 2>&1 || missing=1
+ done
+ (( missing == 0 )) && return 0
+ need_root
+ command -v apt-get >/dev/null 2>&1 || die "缺少系统依赖，且当前系统不支持 apt-get 自动安装；请使用 Debian/Ubuntu 或手动安装依赖"
+ log "正在通过 apt 安装 XrayH 所需系统依赖"
+ apt-get update || die "apt 软件索引更新失败"
+ DEBIAN_FRONTEND=noninteractive apt-get install -y \
+   iproute2 python3 curl unzip ca-certificates coreutils gawk sed grep findutils util-linux systemd \
+   || die "系统依赖安装失败"
+ for x in ip python3 curl systemctl install mktemp awk sed grep cut chmod chown cp mv \
+          unzip sha256sum find sort head; do
+   command -v "$x" >/dev/null 2>&1 || die "依赖安装后仍缺少命令：$x"
+ done
 }
 validate_protocols(){
  local item existing
@@ -463,8 +527,7 @@ show_plan(){
 
 install_all(){
  need_root
- deps
- resolve_xray
+ ensure_system_dependencies
  preflight_install
  log "安全提示：SOCKS/HTTP 入站使用账号密码认证，VMess 使用 UUID 认证；这些认证均不提供传输加密，建议在主机防火墙和云安全组限制可信客户端来源 IP。安装器不会修改现有防火墙规则。"
  discover_pool
