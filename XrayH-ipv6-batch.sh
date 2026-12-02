@@ -153,6 +153,7 @@ scan(){
  done
 }
 generate_config(){
+ (("${#VALID_PROTOCOLS[@]}" > 0)) || validate_protocols
  python3 - "$CONFIG_FILE" "$LISTEN_IPV4" "$PORT_BASE" "$(IFS=,; printf '%s' "${VALID_PROTOCOLS[*]}")" "$USERNAME" "$PASSWORD" "$UUID" "$EGRESS_STRATEGY" "$LOG_DIR" "${VALIDATED[@]}" <<'PY'
 import json,sys
 path,listen,base,protocols,user,password,vmess_uuid,strategy,log_dir,*addresses=sys.argv[1:]
@@ -185,6 +186,7 @@ with open(path+".instances","w",encoding="utf-8") as f:
 PY
 }
 generate_client_configs(){
+ (("${#VALID_PROTOCOLS[@]}" > 0)) || validate_protocols
  local output_dir="$1"
  python3 - "$output_dir" "$PUBLIC_IPV4" "$PORT_BASE" "$(IFS=,; printf '%s' "${VALID_PROTOCOLS[*]}")" "$USERNAME" "$PASSWORD" "$UUID" "${#VALIDATED[@]}" <<'PY'
 import json,os,sys
