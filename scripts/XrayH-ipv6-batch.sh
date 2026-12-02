@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 # XrayH IPv6 Batch: one public IPv4 ingress, automatically discovered IPv6 egress pool.
-# Version: 2.5.0
+# Version: 2.6.0
 set -Eeuo pipefail
 umask 077
 
-VERSION="2.5.0"
+VERSION="2.6.0"
 CONFIG_DIR="/etc/xrayH-ipv6-batch"
 MANAGER_SETTINGS_FILE="$CONFIG_DIR/manager.env"
 CONFIG_FILE="$CONFIG_DIR/config.json"
 SERVICE_FILE="/etc/systemd/system/xrayH-ipv6-batch.service"
 LOG_DIR="/var/log/xrayH-ipv6-batch"
 STATE_FILE="$CONFIG_DIR/instances.tsv"
+DISABLED_FILE="$CONFIG_DIR/disabled.tsv"
 CLIENT_CONFIG_DIR="$CONFIG_DIR/clients"
 XRAY_BIN="${XRAY_BIN:-}"
 PUBLIC_IPV4="${PUBLIC_IPV4:-}"
@@ -60,7 +61,7 @@ load_manager_settings(){
 load_manager_settings
 usage(){
 cat <<'EOF'
-XrayH IPv6 Batch 2.5.0
+XrayH IPv6 Batch 2.6.0
 自动读取网卡全部可用公网 IPv6：每个 IPv6 对应一个独立入站端口。
 所有客户端连接同一公网 IPv4，使用不同端口选择不同 IPv6 出口。
 
@@ -451,6 +452,7 @@ snapshot_deployment(){
  [[ -f "$CONFIG_DIR/config.json" ]] && cp -a "$CONFIG_DIR/config.json" "$backup_dir/config.json"
  [[ -d "$CLIENT_CONFIG_DIR" ]] && cp -a "$CLIENT_CONFIG_DIR" "$backup_dir/clients"
  [[ -f "$STATE_FILE" ]] && cp -a "$STATE_FILE" "$backup_dir/instances.tsv"
+ [[ -f "$DISABLED_FILE" ]] && cp -a "$DISABLED_FILE" "$backup_dir/disabled.tsv"
  [[ -f "$SERVICE_FILE" ]] && cp -a "$SERVICE_FILE" "$backup_dir/service"
 }
 restore_deployment(){
@@ -460,6 +462,7 @@ restore_deployment(){
  rm -rf "$CLIENT_CONFIG_DIR"
  [[ -d "$backup_dir/clients" ]] && cp -a "$backup_dir/clients" "$CLIENT_CONFIG_DIR"
  if [[ -f "$backup_dir/instances.tsv" ]]; then cp -a "$backup_dir/instances.tsv" "$STATE_FILE"; else rm -f "$STATE_FILE"; fi
+ if [[ -f "$backup_dir/disabled.tsv" ]]; then cp -a "$backup_dir/disabled.tsv" "$DISABLED_FILE"; else rm -f "$DISABLED_FILE"; fi
  if [[ -f "$backup_dir/service" ]]; then cp -a "$backup_dir/service" "$SERVICE_FILE"; else rm -f "$SERVICE_FILE"; fi
  systemctl daemon-reload || true
  if (( had_unit )); then
@@ -470,9 +473,10 @@ restore_deployment(){
  else systemctl disable xrayH-ipv6-batch.service >/dev/null 2>&1 || true; fi
 }
 activate_deployment(){
- local stage_dir="$1" config_tmp="$CONFIG_DIR/.config.new.${BASHPID}" state_tmp="$CONFIG_DIR/.instances.new.${BASHPID}" unit_tmp="$SERVICE_FILE.tmp.${BASHPID}" clients_tmp="$CONFIG_DIR/.clients.new.${BASHPID}"
+ local stage_dir="$1" config_tmp="$CONFIG_DIR/.config.new.${BASHPID}" state_tmp="$CONFIG_DIR/.instances.new.${BASHPID}" disabled_tmp="$CONFIG_DIR/.disabled.new.${BASHPID}" unit_tmp="$SERVICE_FILE.tmp.${BASHPID}" clients_tmp="$CONFIG_DIR/.clients.new.${BASHPID}"
  install -o root -g nogroup -m 0640 "$stage_dir/config.json" "$config_tmp" || return 1
  install -o root -g root -m 0600 "$stage_dir/config.json.instances" "$state_tmp" || return 1
+ if [[ -f "$stage_dir/disabled.tsv" ]]; then install -o root -g root -m 0600 "$stage_dir/disabled.tsv" "$disabled_tmp" || return 1; fi
  install -d -o root -g root -m 0700 "$clients_tmp" || return 1
  cp -a "$stage_dir/clients/." "$clients_tmp/" || return 1
  chmod 0700 "$clients_tmp" || return 1
@@ -500,6 +504,7 @@ UNIT
  chmod 0644 "$unit_tmp" || return 1
  mv -f "$config_tmp" "$CONFIG_DIR/config.json" || return 1
  mv -f "$state_tmp" "$STATE_FILE" || return 1
+ if [[ -f "$stage_dir/disabled.tsv" ]]; then mv -f "$disabled_tmp" "$DISABLED_FILE" || return 1; fi
  rm -rf "$CLIENT_CONFIG_DIR.old.${BASHPID}"
  if [[ -d "$CLIENT_CONFIG_DIR" ]]; then mv "$CLIENT_CONFIG_DIR" "$CLIENT_CONFIG_DIR.old.${BASHPID}" || return 1; fi
  mv "$clients_tmp" "$CLIENT_CONFIG_DIR" || return 1
@@ -550,6 +555,8 @@ install_all(){
  CONFIG_FILE="$DEPLOY_STAGE_DIR/config.json"
  generate_config
  generate_client_configs "$DEPLOY_STAGE_DIR/clients"
+ : > "$DEPLOY_STAGE_DIR/disabled.tsv"
+ chmod 0600 "$DEPLOY_STAGE_DIR/disabled.tsv"
  "$XRAY_BIN" run -test -config "$CONFIG_FILE" || die "Xray 服务端配置校验失败；现有服务未变更"
  # Validate the combined client configuration with the same Xray core before activation.
  "$XRAY_BIN" run -test -config "$DEPLOY_STAGE_DIR/clients/client-all.json" || die "Xray 整合客户端配置校验失败；现有服务未变更"
@@ -747,15 +754,187 @@ credentials_menu(){
   done
 }
 
+
+
+instance_lifecycle(){
+  need_root
+  local action="$1" instance="$2" stage backup had_unit=0 file
+  [[ "$action" == enable || "$action" == disable || "$action" == delete ]] || { log "实例操作无效"; return 1; }
+  [[ "$instance" =~ ^[1-9][0-9]{0,2}$ ]] || { log "实例序号必须为 1-999 的正整数"; return 1; }
+  [[ -s "$CONFIG_FILE" && -s "$STATE_FILE" && -d "$CLIENT_CONFIG_DIR" ]] || { log "未找到完整部署配置；请先完成安装"; return 1; }
+  resolve_xray
+  stage="$(mktemp -d "$CONFIG_DIR/.lifecycle-stage.XXXXXX")" || die "无法创建实例操作暂存目录"
+  backup="$(mktemp -d "$CONFIG_DIR/.lifecycle-backup.XXXXXX")" || { rm -rf "$stage"; die "无法创建实例操作备份目录"; }
+  if ! cp -a "$CONFIG_FILE" "$stage/config.json" ||
+     ! cp -a "$STATE_FILE" "$stage/config.json.instances" ||
+     ! install -d -m 0700 "$stage/clients" ||
+     ! cp -a "$CLIENT_CONFIG_DIR/." "$stage/clients/"; then
+    rm -rf "$stage" "$backup"; log "暂存现有配置失败，未修改运行服务"; return 1
+  fi
+  if [[ -L "$DISABLED_FILE" ]]; then rm -rf "$stage" "$backup"; log "disabled.tsv 不允许是符号链接"; return 1; fi
+  if [[ -f "$DISABLED_FILE" ]]; then cp -a "$DISABLED_FILE" "$stage/disabled.tsv"; else : > "$stage/disabled.tsv"; fi
+  chmod 0600 "$stage/disabled.tsv"
+  if ! python3 - "$action" "$instance" "$stage/config.json" "$stage/config.json.instances" "$stage/disabled.tsv" "$stage/clients" <<'PY'
+import json, os, sys
+action, wanted, config_path, state_path, disabled_path, clients_dir = sys.argv[1:]
+wanted=int(wanted)
+with open(config_path,encoding="utf-8") as f: config=json.load(f)
+rows=[]
+with open(state_path,encoding="utf-8") as f:
+    for line in f:
+        cols=line.rstrip("\n").split("\t")
+        if len(cols)!=4: raise ValueError("instances.tsv 格式无效")
+        rows.append((int(cols[0]),cols[1],int(cols[2]),cols[3]))
+matches=[r for r in rows if r[0]==wanted]
+if len(matches)!=1: raise ValueError(f"实例 {wanted} 不存在或重复")
+index,ipv6,port,proto=matches[0]
+with open(disabled_path,encoding="utf-8") as f:
+    disabled={}
+    for line in f:
+        cols=line.rstrip("\n").split("\t")
+        if len(cols)!=2: raise ValueError("disabled.tsv 格式无效")
+        key=int(cols[0])
+        if key in disabled or not cols[1] or "\n" in cols[1] or "\t" in cols[1]:
+            raise ValueError("disabled.tsv 存在重复或无效记录")
+        disabled[key]=cols[1]
+if not set(disabled).issubset({r[0] for r in rows}):
+    raise ValueError("disabled.tsv 包含不存在的实例")
+inbounds=config.get("inbounds")
+if not isinstance(inbounds,list): raise ValueError("服务端 inbounds 结构无效")
+inbound_matches=[x for x in inbounds if x.get("port")==port and x.get("protocol")==proto]
+if len(inbound_matches)!=1: raise ValueError(f"实例 {index} 无法唯一匹配服务端入站")
+inbound=inbound_matches[0]
+if action=="disable":
+    if index in disabled: raise ValueError(f"实例 {index} 已停用")
+    original=inbound.get("listen")
+    if not isinstance(original,str) or not original or original=="127.0.0.1":
+        raise ValueError(f"实例 {index} 当前监听地址无法安全停用")
+    disabled[index]=original
+    inbound["listen"]="127.0.0.1"
+elif action=="enable":
+    if index not in disabled: raise ValueError(f"实例 {index} 当前不是停用状态")
+    inbound["listen"]=disabled.pop(index)
+elif action=="delete":
+    if len(rows)<=1: raise ValueError("至少保留一个实例；如需清空服务，请先执行卸载流程")
+    inbound_tag=inbound.get("tag") or f"ipv4-in-{index}"
+    outbounds=config.get("outbounds",[])
+    out_matches=[x for x in outbounds if x.get("tag")==f"ipv6-out-{index}"]
+    if len(out_matches)!=1: raise ValueError(f"实例 {index} 无法唯一匹配 IPv6 出站")
+    rules=config.get("routing",{}).get("rules",[])
+    rule_matches=[x for x in rules if inbound_tag in x.get("inboundTag",[])]
+    if len(rule_matches)!=1: raise ValueError(f"实例 {index} 无法唯一匹配路由规则")
+    config["inbounds"].remove(inbound)
+    outbounds.remove(out_matches[0])
+    rules.remove(rule_matches[0])
+    rows=[r for r in rows if r[0]!=index]
+    disabled.pop(index,None)
+    client_path=os.path.join(clients_dir,f"client-{index:03d}.json")
+    if os.path.islink(client_path) or not os.path.isfile(client_path):
+        raise ValueError(f"实例 {index} 客户端配置缺失或不安全")
+    os.unlink(client_path)
+    all_inbounds=[]; all_outbounds=[]; all_rules=[]
+    for idx,ip,pt,pr in rows:
+        path=os.path.join(clients_dir,f"client-{idx:03d}.json")
+        if os.path.islink(path) or not os.path.isfile(path): raise ValueError(f"剩余实例 {idx} 客户端配置缺失或不安全")
+        with open(path,encoding="utf-8") as f: client=json.load(f)
+        ci=client.get("inbounds"); co=client.get("outbounds"); cr=client.get("routing",{}).get("rules")
+        if not isinstance(ci,list) or not ci or not isinstance(co,list) or not isinstance(cr,list):
+            raise ValueError(f"实例 {idx} 客户端配置结构无效")
+        selected=[x for x in co if x.get("tag")==f"proxy-out-{idx}"]
+        if len(selected)!=1: raise ValueError(f"实例 {idx} 缺少唯一客户端代理出站")
+        all_inbounds.extend(ci); all_outbounds.extend(selected); all_rules.extend(cr)
+    combined={"log":{"loglevel":"warning"},"inbounds":all_inbounds,
+              "outbounds":all_outbounds+[{"protocol":"freedom","tag":"direct"}],
+              "routing":{"rules":all_rules}}
+    path=os.path.join(clients_dir,"client-all.json")
+    tmp=path+f".new.{os.getpid()}"
+    with open(tmp,"w",encoding="utf-8") as f: json.dump(combined,f,ensure_ascii=False,indent=2); f.write("\n")
+    os.chmod(tmp,0o600); os.replace(tmp,path)
+with open(config_path,"w",encoding="utf-8") as f: json.dump(config,f,ensure_ascii=False,indent=2); f.write("\n")
+with open(state_path,"w",encoding="utf-8") as f:
+    for idx,ip,pt,pr in rows: f.write(f"{idx}\t{ip}\t{pt}\t{pr}\n")
+with open(disabled_path,"w",encoding="utf-8") as f:
+    for idx,original in sorted(disabled.items()): f.write(f"{idx}\t{original}\n")
+os.chmod(disabled_path,0o600)
+PY
+  then
+    rm -rf "$stage" "$backup"; log "实例操作预处理失败，现有服务未变更"; return 1
+  fi
+  if ! "$XRAY_BIN" run -test -config "$stage/config.json"; then
+    rm -rf "$stage" "$backup"; log "Xray 服务端配置验证失败，现有服务未变更"; return 1
+  fi
+  for file in "$stage"/clients/client-*.json "$stage"/clients/client-all.json; do
+    [[ -f "$file" ]] || continue
+    if ! "$XRAY_BIN" run -test -config "$file"; then
+      rm -rf "$stage" "$backup"; log "Xray 客户端配置验证失败：$(basename "$file")；现有服务未变更"; return 1
+    fi
+  done
+  snapshot_deployment "$backup"
+  [[ -f "$SERVICE_FILE" ]] && had_unit=1
+  OLD_ENABLED=0; OLD_ACTIVE=0
+  systemctl is-enabled --quiet xrayH-ipv6-batch.service && OLD_ENABLED=1 || true
+  systemctl is-active --quiet xrayH-ipv6-batch.service && OLD_ACTIVE=1 || true
+  if ! activate_deployment "$stage"; then
+    restore_deployment "$backup" "$had_unit"; rm -rf "$stage" "$backup"
+    log "实例操作或服务健康检查失败，已恢复旧配置"; return 1
+  fi
+  rm -rf "$stage" "$backup"
+  case "$action" in
+    enable) log "实例 $instance 已重新启用并通过健康检查" ;;
+    disable) log "实例 $instance 已停用（监听已限制到 127.0.0.1），其余实例不受影响" ;;
+    delete) log "实例 $instance 已删除；服务端路由、实例清单和整合客户端配置已同步更新" ;;
+  esac
+}
+instance_lifecycle_menu(){
+  need_root
+  while true; do
+    printf '\n========== XrayH 实例管理 ==========\n'
+    printf '当前实例：\n'
+    if [[ -f "$STATE_FILE" ]]; then
+      while IFS=$'\t' read -r index ipv6 port proto; do
+        state="启用"
+        if [[ -f "$DISABLED_FILE" ]] && awk -F '\t' -v n="$index" '$1==n {found=1} END{exit !found}' "$DISABLED_FILE"; then state="停用"; fi
+        printf '  #%s  %-6s  %s:%s  IPv6=%s  [%s]\n' "$index" "$proto" "${PUBLIC_IPV4:-公网IPv4}" "$port" "$ipv6" "$state"
+      done < "$STATE_FILE"
+    else
+      printf '  尚无实例\n'
+    fi
+    printf '\n  1. 启用指定实例\n'
+    printf '  2. 停用指定实例\n'
+    printf '  3. 删除指定实例（不可恢复）\n'
+    printf '  0. 返回主菜单\n'
+    read -r -p '请选择: ' choice || return 0
+    case "$choice" in
+      1|2|3)
+        read -r -p '输入实例序号: ' instance || return 0
+        if [[ "$choice" == 3 ]]; then
+          read -r -p "确认永久删除实例 $instance？输入 yes: " answer || return 0
+          [[ "$answer" == yes ]] || { log "已取消删除"; continue; }
+          instance_lifecycle delete "$instance"
+        elif [[ "$choice" == 1 ]]; then
+          instance_lifecycle enable "$instance"
+        else
+          instance_lifecycle disable "$instance"
+        fi
+        ;;
+      0) return 0 ;;
+      *) log "无效选项" ;;
+    esac
+  done
+}
+
 status(){
  if [[ -f "$STATE_FILE" ]]; then
    printf 'IPv4 入口配置及 IPv6 分配：\n'
-   while IFS=$'\t' read -r i addr port proto; do printf '%s  %s  protocol=%s  port=%s\n' "$i" "$addr" "$proto" "$port"; done < "$STATE_FILE"
+   while IFS=$'\t' read -r i addr port proto; do
+     local state="启用"
+     if [[ -f "$DISABLED_FILE" ]] && awk -F '\t' -v n="$i" '$1==n {found=1} END{exit !found}' "$DISABLED_FILE"; then state="停用"; fi
+     printf '%s  %s  protocol=%s  port=%s  status=%s\n' "$i" "$addr" "$proto" "$port" "$state"
+   done < "$STATE_FILE"
    [[ ! -f "$CLIENT_CONFIG_DIR/client-all.json" ]] || printf '整合客户端配置：%s/client-all.json\n' "$CLIENT_CONFIG_DIR"
  else log "尚无部署状态文件"; fi
  systemctl --no-pager --full status xrayH-ipv6-batch.service 2>&1 | sed -n '1,18p' || true
 }
-
 service_menu(){
   need_root
   while true; do
@@ -981,7 +1160,8 @@ interactive_menu(){
     printf '  7. 查看当前检测参数\n'
     printf '  8. 修改并保存部署参数\n'
     printf '  9. 凭据管理（全部 / 按协议 / 指定实例轮换）\n'
-    printf ' 10. 命令行帮助\n'
+    printf ' 10. 实例管理（启用 / 停用 / 删除）\n'
+    printf ' 11. 命令行帮助\n'
     printf '  0. 退出\n'
     printf '====================================================\n'
     read -r -p '请输入菜单编号: ' choice || { printf '\n'; return 0; }
@@ -1006,7 +1186,8 @@ interactive_menu(){
         ;;
       8) settings_menu ;;
       9) credentials_menu ;;
-      10) usage ;;
+      10) instance_lifecycle_menu ;;
+      11) usage ;;
       0) return 0 ;;
       *) log "无效选项，请重新选择" ;;
     esac

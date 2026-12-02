@@ -22,6 +22,7 @@ if TEST_TMP="$tmp" SCRIPT_PATH="$script" PATH="$tmp/mockbin:$PATH" bash -c '
   SERVICE_FILE="$TEST_TMP/systemd/xrayH-ipv6-batch.service"
   LOG_DIR="$TEST_TMP/log"
   STATE_FILE="$CONFIG_DIR/instances.tsv"
+  DISABLED_FILE="$CONFIG_DIR/disabled.tsv"
   CLIENT_CONFIG_DIR="$CONFIG_DIR/clients"
   XRAY_BIN="$TEST_TMP/mockbin/xray"
   PUBLIC_IPV4="109.176.19.70"
