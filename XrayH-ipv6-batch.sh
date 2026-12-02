@@ -232,6 +232,18 @@ UNIT
  systemctl is-active --quiet xrayH-ipv6-batch.service || return 1
  "$XRAY_BIN" run -test -config "$CONFIG_DIR/config.json" || return 1
 }
+show_plan(){
+  local i=0 addr port
+  printf '\n部署计划：\n'
+  printf '公网 IPv4：%s\n协议：%s\n实例数量：%s\n' "$PUBLIC_IPV4" "$PROTOCOL" "${#VALIDATED[@]}"
+  printf '%-5s %-40s %-8s %s\n' "序号" "IPv6 出口" "端口" "客户端入口"
+  for addr in "${VALIDATED[@]}"; do
+    port=$((10#$PORT_BASE+i))
+    printf '%-5s %-40s %-8s %s:%s\n' "$((i+1))" "$addr" "$port" "$PUBLIC_IPV4" "$port"
+    ((i+=1))
+  done
+}
+
 install_all(){
  need_root
  deps
