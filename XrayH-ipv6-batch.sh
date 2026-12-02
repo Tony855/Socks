@@ -20,6 +20,7 @@ PASSWORD="${PASSWORD:-}"
 EGRESS_STRATEGY="${EGRESS_STRATEGY:-ForceIPv6}"
 MAX_INSTANCES="${MAX_INSTANCES:-256}"
 SECURITY_ACK="${INBOUND_SECURITY_ACK:-0}"
+OLD_ENABLED=0
 CANDIDATES=()
 VALIDATED=()
 
@@ -191,11 +192,15 @@ restore_deployment(){
  if [[ -f "$backup_dir/instances.tsv" ]]; then cp -a "$backup_dir/instances.tsv" "$STATE_FILE"; else rm -f "$STATE_FILE"; fi
  if [[ -f "$backup_dir/service" ]]; then cp -a "$backup_dir/service" "$SERVICE_FILE"; else rm -f "$SERVICE_FILE"; fi
  systemctl daemon-reload || true
- if (( had_unit )); then systemctl restart xrayH-ipv6-batch.service || true; else systemctl disable xrayH-ipv6-batch.service >/dev/null 2>&1 || true; fi
+ if (( had_unit )); then
+   if (( OLD_ENABLED )); then systemctl enable xrayH-ipv6-batch.service >/dev/null 2>&1 || true
+   else systemctl disable xrayH-ipv6-batch.service >/dev/null 2>&1 || true; fi
+   systemctl restart xrayH-ipv6-batch.service || true
+ else systemctl disable xrayH-ipv6-batch.service >/dev/null 2>&1 || true; fi
 }
 activate_deployment(){
  local stage_dir="$1"
- install -o root -g root -m 0640 "$stage_dir/config.json" "$CONFIG_DIR/config.json"
+ install -o root -g nogroup -m 0640 "$stage_dir/config.json" "$CONFIG_DIR/config.json"
  install -o root -g root -m 0600 "$stage_dir/config.json.instances" "$STATE_FILE"
  cat > "$SERVICE_FILE" <<UNIT
 [Unit]
@@ -233,7 +238,7 @@ install_all(){
  discover_pool
  log "生成部署计划"
  show_plan
- install -d -o root -g root -m 0750 "$CONFIG_DIR"
+ install -d -o root -g nogroup -m 0750 "$CONFIG_DIR"
  install -d -o nobody -g nogroup -m 0750 "$LOG_DIR"
  touch "$LOG_DIR/access.log" "$LOG_DIR/error.log"
  chown nobody:nogroup "$LOG_DIR"/*.log
@@ -247,6 +252,7 @@ install_all(){
  "$XRAY_BIN" run -test -config "$CONFIG_FILE" || die "Xray 配置校验失败；现有服务未变更"
  snapshot_deployment "$backup_dir"
  [[ -f "$oldunit" ]] && had_unit=1
+ systemctl is-enabled --quiet xrayH-ipv6-batch.service && OLD_ENABLED=1 || true
  activate_deployment "$stage_dir" || die "部署或健康检查失败；正在回滚配置、状态文件和 systemd unit"
  trap - EXIT
  rm -rf "$stage_dir" "$backup_dir"
