@@ -270,4 +270,28 @@ for malformed in ("2: eth0 inet6", "2: eth0 inet6 not-an-address/64 scope global
         raise AssertionError(f"malformed ip output was ignored: {malformed!r}")
 PY
 
+cat > "$tmp/bridge-conflict.yaml" <<'YAML'
+network:
+  version: 2
+  bridges:
+    eth0:
+      interfaces: [eth1]
+YAML
+
+# Overwrite conflict detection must inspect every Netplan device section,
+# not only ethernets, because the same physical NIC may be bound elsewhere.
+python3 - "$tmp/helper.py" "$tmp/netplan.yaml" "$tmp/bridge-conflict.yaml" <<'PY'
+import argparse, ast, sys, yaml
+tree = ast.parse(open(sys.argv[1]).read())
+node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "cmd_check_overwrite")
+def load(path): return yaml.safe_load(open(path))
+ns = {"os": __import__("os"), "glob": __import__("glob"), "load": load, "ValueError": ValueError}
+exec(compile(ast.Module(body=[node], type_ignores=[]), "<cmd_check_overwrite>", "exec"), ns)
+try:
+    ns["cmd_check_overwrite"](argparse.Namespace(file=sys.argv[2], key="eth0", iface="eth0", mac=""))
+except ValueError:
+    pass
+else:
+    raise AssertionError("overwrite ignored a duplicate bridge device definition")
+PY
 echo "ipv6gen static and helper regression tests passed"
