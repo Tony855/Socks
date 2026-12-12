@@ -301,7 +301,9 @@ verify() {
   if (( ${#missing[@]} > 0 )); then
     echo "  未生效地址 ${#missing[@]} 个（前 10 个）:" >&2
     printf '    %s\n' "${missing[@]:0:10}" >&2
+    return 1
   fi
+  return 0
 }
 
 # 单个地址检测：以该地址为源地址，ping 目标；ping 不通则用 HTTP 兜底
@@ -334,6 +336,7 @@ check_connectivity() {
     grep '^FAIL ' "$tmp" | head -n 20 | sed 's/^FAIL /    /'
   fi
   rm -f "$tmp"
+  (( fail == 0 ))
 }
 
 # 检测网卡上所有全局 IPv6 地址
