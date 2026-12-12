@@ -58,6 +58,11 @@ def load(path):
     with open(path) as f:
         return yaml.safe_load(f) or {}
 
+def available_count(net, used):
+    # IPv6 has no broadcast address; reserve the subnet-router anycast address.
+    occupied = sum(1 for addr in used if addr in net and addr != net.network_address)
+    return max(0, net.num_addresses - 1 - occupied)
+
 def dump(doc):
     return yaml.safe_dump(doc, default_flow_style=False, sort_keys=False)
 
@@ -66,11 +71,17 @@ def cmd_find(a):
     for path in files:
         try:
             doc = load(path)
-        except Exception:
-            continue
-        eths = (doc.get("network") or {}).get("ethernets") or {}
-        for key, cfg in eths.items():
-            cfg = cfg or {}
+            if not isinstance(doc, dict):
+                raise ValueError("YAML 根节点必须是映射")
+            network = doc.get("network") or {}
+            if not isinstance(network, dict):
+                raise ValueError("network 节点必须是映射")
+            eths = network.get("ethernets") or {}
+            if not isinstance(eths, dict):
+                raise ValueError("ethernets 节点必须是映射")
+            for key, cfg in eths.items():
+                if not isinstance(cfg, dict):
+                    raise ValueError(f"网卡条目 {key} 必须是映射")
             m = ((cfg.get("match") or {}).get("macaddress") or "").lower()
             if key == a.iface or cfg.get("set-name") == a.iface or (a.mac and m == a.mac.lower()):
                 print(path)
@@ -138,7 +149,7 @@ def cmd_gen(a):
     for value in (eth.get("addresses") or []):
         try: used.add(ipaddress.ip_interface(value).ip)
         except ValueError: pass
-    available = net.num_addresses - 1 - sum(1 for x in used if x in net)
+    available = available_count(net, used)
     if a.count > available:
         raise ValueError(f"前缀 {net} 剩余可用地址不足，最多约 {max(0, available)} 个")
     new, attempts = [], 0
@@ -157,14 +168,18 @@ def cmd_gen(a):
 
 def atomic_write(path, content):
     import tempfile
+    if os.path.islink(path):
+        raise ValueError(f"拒绝原子替换符号链接：{path}")
     st = os.stat(path)
     fd, tmp = tempfile.mkstemp(prefix=".ipv6gen.", suffix=".tmp", dir=os.path.dirname(os.path.abspath(path)))
     try:
         with os.fdopen(fd, "w") as f:
             f.write(content); f.flush(); os.fsync(f.fileno())
-        os.chmod(tmp, st.st_mode & 0o7777)
         try: os.chown(tmp, st.st_uid, st.st_gid)
-        except PermissionError: pass
+        except PermissionError:
+            if os.stat(tmp).st_uid != st.st_uid:
+                raise
+        os.chmod(tmp, st.st_mode & 0o7777)
         os.replace(tmp, path)
         dfd = os.open(os.path.dirname(os.path.abspath(path)), os.O_DIRECTORY)
         try: os.fsync(dfd)
