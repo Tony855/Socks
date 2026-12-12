@@ -128,3 +128,39 @@ bash tests/test_xrayh_ipv6.sh XrayH-ipv6.sh
 - CI pins Xray Core `v26.11.9` and verifies the published release asset SHA-256 before testing.
 - CI starts a real VMess server and client, then requests a target bound only to IPv6. This proves VMess can carry traffic through the IPv4 listener to an IPv6-only destination in the isolated runner.
 - Xray Core 26.11.9 itself emits a deprecation warning for VMess. The protocol remains supported for compatibility in this script, but operators should consider VLESS with encryption for new deployments.
+
+
+## 公网入站安全与防火墙端口 / Public ingress security and firewall ports
+
+**当前脚本没有配置 TLS。** SOCKS5/HTTP 用户名密码以及 VMess UUID 只用于认证，不会加密客户端到服务器之间的传输。不要将未加密代理端口无条件开放给整个互联网。
+
+**TLS is not configured by this script.** SOCKS5/HTTP credentials and the VMess UUID provide authentication, not encryption between the client and server. Do not expose an unencrypted proxy port to the entire Internet.
+
+- `INBOUND_SECURITY_ACK=1` 或交互时输入 `YES`，只代表操作者确认已理解风险；脚本不会读取、创建或验证 UFW、nftables、iptables 规则，也不会验证云安全组或来源 IP 白名单。
+- 请在主机防火墙和云安全组同时限制来源为可信客户端公网 IP/CIDR。NAT 模式还要在上游 NAT/路由器设置相同的端口转发与访问限制。
+- SOCKS5 默认 `SOCKS_UDP_ENABLED=true`，因此默认端口需要同时允许 TCP 和 UDP。HTTP/VMess 只需要 TCP。若设置 `SOCKS_UDP_ENABLED=false`，SOCKS5 只需要 TCP。
+- 防火墙端口必须与安装时输入的端口一致；下表的 21080 仅为默认示例。
+
+- `INBOUND_SECURITY_ACK=1` or typing `YES` interactively only records that the operator acknowledges the risk. The script does not read, create, or verify UFW, nftables, or iptables rules, and does not verify cloud security groups or source IP allowlists.
+- Restrict inbound sources to trusted client public IP/CIDR in both the host firewall and cloud security group. In NAT mode, apply matching port forwarding and access restrictions on the upstream NAT/router.
+- SOCKS5 defaults to `SOCKS_UDP_ENABLED=true`, so the default listener needs both TCP and UDP. HTTP and VMess need TCP only. With `SOCKS_UDP_ENABLED=false`, SOCKS5 needs TCP only.
+- Firewall ports must match the port entered during installation; 21080 below is only the default example.
+
+| 协议 / Protocol | 默认需要开放 / Default inbound rules |
+|---|---|
+| SOCKS5（UDP 默认开启 / UDP enabled by default） | TCP 21080 + UDP 21080 |
+| SOCKS5（UDP 关闭 / UDP disabled） | TCP 21080 |
+| HTTP | TCP 21080 |
+| VMess TCP | TCP 21080 |
+
+### 安全部署建议 / Safer deployment recommendations
+
+1. 首先只允许自己的客户端公网 IP/CIDR 访问代理端口；不要设置为 `0.0.0.0/0`。
+2. 若客户端公网 IP 会变化，优先通过 VPN/安全隧道接入，而不是取消来源限制。
+3. 在真实客户端分别验证 SOCKS/HTTP TCP 与 SOCKS5 UDP。CI 的 loopback 测试不能验证云安全组、公网 NAT 或真实运营商路由。
+4. 对需要在不可信网络中使用的部署，应先在脚本外配置并验证可靠的加密传输层；不要把当前明文入站当作 TLS 已启用。
+
+1. Allow only your client public IP/CIDR to reach the proxy port; do not use `0.0.0.0/0`.
+2. If client public IPs change, prefer access through a VPN/secure tunnel rather than removing source restrictions.
+3. Verify SOCKS/HTTP TCP and SOCKS5 UDP separately from a real client. Loopback CI tests cannot validate cloud security groups, public NAT, or real carrier routing.
+4. For use over untrusted networks, configure and verify a reliable encrypted transport outside this script first; do not treat the current plaintext inbound as TLS-enabled.
