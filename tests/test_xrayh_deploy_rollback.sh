@@ -58,8 +58,10 @@ MOCK_MKTEMP
 chmod +x "$tmp/bin/mktemp"
 cat > "$tmp/bin/cp" <<'MOCK_CP'
 #!/usr/bin/env bash
+if [[ "${1:-}" == "-a" && "${FAIL_CONFIG_CP_PARTIAL:-0}" == 1 && "${2:-}" == "${CONFIG_FILE:-}" ]]; then printf "partial-backup\n" > "${3:-}"; exit 1; fi
 if [[ "${1:-}" == "-a" && "${FAIL_CONFIG_CP:-0}" == 1 && "${2:-}" == "${CONFIG_FILE:-}" ]]; then exit 1; fi
 if [[ "${1:-}" == "-a" && "${FAIL_CONFIG_RESTORE:-0}" == 1 && "${3:-}" == "${CONFIG_FILE:-}" && "${2:-}" != "${CONFIG_FILE:-}" ]]; then exit 1; fi
+if [[ "${1:-}" == "-a" && "${FAIL_SERVICE_CP_PARTIAL:-0}" == 1 && "${2:-}" == "${SERVICE_FILE:-}" && "${3:-}" == *"/.service."* ]]; then printf "partial-service-backup\n" > "${3:-}"; exit 1; fi
 if [[ "${1:-}" == "-a" && "${FAIL_SERVICE_CP:-0}" == 1 && "${2:-}" == "${SERVICE_FILE:-}" && "${3:-}" == *"/.service."* ]]; then exit 1; fi
 exec /bin/cp "$@"
 MOCK_CP
@@ -124,7 +126,10 @@ export INBOUND_SECURITY_ACK=1
 is_local_ipv4() { return 0; }
 is_local_ipv6() { return 0; }
 resolve_xray_bin() { XRAY_BIN="$tmp/fake-xray"; printf '#!/usr/bin/env bash\nexit 0\n' > "$XRAY_BIN"; chmod +x "$XRAY_BIN"; }
-generate_config() { printf '{"candidate":"new-config"}\n'; }
+generate_config() {
+  printf '{"candidate":"new-config"}\n'
+  [[ "${FAIL_GENERATE_CONFIG:-0}" != 1 ]]
+}
 check_xray_listener() {
   printf 'listener-check\\n' >> "$SYSTEMCTL_CALL_LOG"
   [[ "${FAIL_XRAY_LISTENER:-0}" != 1 ]]
@@ -255,6 +260,42 @@ for perm_case in chmod chown; do
   unset "FAIL_SERVICE_${perm_case^^}"
   echo "PASS: service temp $perm_case failure preserved deployment and cleaned staged files"
 done
+
+
+# Config generation failure must be reported and remove the partial candidate file.
+export FAIL_GENERATE_CONFIG=1
+printf 'old-config\n' > "$CONFIG_FILE"
+printf 'old-service\n' > "$SERVICE_FILE"
+if write_config_and_restart > "$tmp/config-generation-failure.log" 2>&1; then echo 'FAIL: config generation unexpectedly succeeded' >&2; exit 1; fi
+grep -Fxq 'old-config' "$CONFIG_FILE" || { echo 'FAIL: generation failure changed old config' >&2; exit 1; }
+grep -Fxq 'old-service' "$SERVICE_FILE" || { echo 'FAIL: generation failure changed old service' >&2; exit 1; }
+! compgen -G "$CONFIG_DIR/.config.*.json" >/dev/null || { echo 'FAIL: generation failure left candidate temp' >&2; exit 1; }
+grep -Fq '生成 Xray 配置失败' "$tmp/config-generation-failure.log" || { echo 'FAIL: generation failure was not reported' >&2; exit 1; }
+echo 'PASS: config generation failure preserved deployment and cleaned candidate'
+unset FAIL_GENERATE_CONFIG
+
+# Partial config backup copy failure must remove the incomplete backup.
+export FAIL_CONFIG_CP_PARTIAL=1
+printf 'old-config\n' > "$CONFIG_FILE"
+printf 'old-service\n' > "$SERVICE_FILE"
+if write_config_and_restart > "$tmp/config-backup-partial.log" 2>&1; then echo 'FAIL: partial config backup failure unexpectedly succeeded' >&2; exit 1; fi
+grep -Fxq 'old-config' "$CONFIG_FILE" || { echo 'FAIL: partial config backup changed old config' >&2; exit 1; }
+! compgen -G "$CONFIG_DIR/config.json.bak.*" >/dev/null || { echo 'FAIL: partial config backup was retained' >&2; exit 1; }
+! compgen -G "$CONFIG_DIR/.config.*.json" >/dev/null || { echo 'FAIL: partial config backup left candidate' >&2; exit 1; }
+echo 'PASS: partial config backup failure cleaned incomplete backup and candidate'
+unset FAIL_CONFIG_CP_PARTIAL
+
+# Partial service backup copy failure must remove both incomplete backups.
+export FAIL_SERVICE_CP_PARTIAL=1
+printf 'old-config\n' > "$CONFIG_FILE"
+printf 'old-service\n' > "$SERVICE_FILE"
+if write_config_and_restart > "$tmp/service-backup-partial.log" 2>&1; then echo 'FAIL: partial service backup failure unexpectedly succeeded' >&2; exit 1; fi
+grep -Fxq 'old-config' "$CONFIG_FILE" || { echo 'FAIL: partial service backup changed old config' >&2; exit 1; }
+grep -Fxq 'old-service' "$SERVICE_FILE" || { echo 'FAIL: partial service backup changed old service' >&2; exit 1; }
+! compgen -G "$CONFIG_DIR/config.json.bak.*" >/dev/null || { echo 'FAIL: service backup failure left config backup' >&2; exit 1; }
+! compgen -G "$CONFIG_DIR/.service.*" >/dev/null || { echo 'FAIL: service backup failure left service backup' >&2; exit 1; }
+echo 'PASS: partial service backup failure cleaned all incomplete backups'
+unset FAIL_SERVICE_CP_PARTIAL
 
 # Config backup copy failure must remove partial backup and candidate temp config.
 export FAIL_CONFIG_CP=1
