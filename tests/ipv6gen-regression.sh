@@ -7,6 +7,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 bash -n "$SCRIPT"
+"$SCRIPT" -h >/dev/null
 awk '/^cat > "\$TMPPY" <<'\''PY'\''$/ { inside=1; next } inside && /^PY$/ { exit } inside { print }' "$SCRIPT" > "$tmp/helper.py"
 python3 -m py_compile "$tmp/helper.py"
 
