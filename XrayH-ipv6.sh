@@ -164,15 +164,14 @@ PY
     die "无法安全生成临时 curl 凭据配置"
     return 1
   fi
-  actual="$(curl --silent --show-error --fail --max-time "${XRAY_EGRESS_TIMEOUT:-15}" \
+  if ! actual="$(curl --silent --show-error --fail --max-time "${XRAY_EGRESS_TIMEOUT:-15}" \
     --config "$curl_config" --proxy "$proxy_url" \
-    https://api64.ipify.org 2>/dev/null)"
-  local curl_status=$?
-  rm -f "$curl_config"
-  if (( curl_status != 0 )); then
+    https://api64.ipify.org 2>/dev/null)"; then
+    rm -f "$curl_config"
     die "通过代理访问 IPv6 出口检测服务失败"
     return 1
   fi
+  rm -f "$curl_config"
   if ! python3 - "$actual" "$EGRESS_IPV6" <<'PY'
 import ipaddress,sys
 try:
