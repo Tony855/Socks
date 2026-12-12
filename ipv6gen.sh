@@ -84,7 +84,9 @@ def live_used(iface):
     return {ipaddress.ip_interface(l.split()[3]).ip for l in out.splitlines()}
 
 def cmd_check_overwrite(a):
-    files = sorted(set(glob.glob("/etc/netplan/*.yaml") + glob.glob("/etc/netplan/*.yml") + [a.file]))
+    target_dir = os.path.dirname(os.path.abspath(a.file))
+    files = sorted(set(glob.glob("/etc/netplan/*.yaml") + glob.glob("/etc/netplan/*.yml") +
+                        glob.glob(os.path.join(target_dir, "*.yaml")) + glob.glob(os.path.join(target_dir, "*.yml")) + [a.file]))
     for path in files:
         doc = load(path)
         if not isinstance(doc, dict): raise ValueError(f"Netplan YAML 根节点格式错误：{path}")
