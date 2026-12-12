@@ -83,7 +83,7 @@ if [[ "${FAIL_INSTALL_LOG_DIR:-0}" == 1 && "${!#}" == "$LOG_DIR" ]]; then exit 1
 exec /usr/bin/install "$@"
 MOCK_INSTALL
 chmod +x "$tmp/bin/install"
-export SERVICE_FILE CONFIG_FILE LOG_DIR
+export SERVICE_FILE CONFIG_FILE LOG_DIR CONFIG_DIR
 export PATH="$tmp/bin:$PATH"
 export SYSTEMCTL_CALL_LOG="$tmp/systemctl.log"
 : > "$SYSTEMCTL_CALL_LOG"
