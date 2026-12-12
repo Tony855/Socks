@@ -280,7 +280,10 @@ write_config_and_restart() {
    die "设置 Xray 日志文件权限失败：$LOG_DIR"
    return 1
  fi
- temp="$(mktemp "$CONFIG_DIR/.config.XXXXXX.json")"
+ if ! temp="$(mktemp "$CONFIG_DIR/.config.XXXXXX.json")"; then
+   die "创建临时配置文件失败；现有配置未改动"
+   return 1
+ fi
  if ! generate_config > "$temp"; then rm -f "$temp"; return 1; fi
  if ! chown root:"$group" "$temp" || ! chmod 0640 "$temp"; then
    rm -f "$temp"
@@ -289,7 +292,19 @@ write_config_and_restart() {
  fi
  if ! "$XRAY_BIN" run -test -config "$temp"; then rm -f "$temp"; die "Xray 配置校验失败；现有配置未改动"; return 1; fi
  if [[ -f "$CONFIG_FILE" ]]; then backup="$CONFIG_FILE.bak.$(date +%Y%m%d_%H%M%S).${BASHPID}"; cp -a "$CONFIG_FILE" "$backup" || { rm -f "$temp" "$backup"; die "备份旧配置失败"; return 1; }; fi
- if [[ -f "$SERVICE_FILE" ]]; then service_backup="$(mktemp "$CONFIG_DIR/.service.XXXXXX")"; cp -a "$SERVICE_FILE" "$service_backup" || { rm -f "$temp" "$service_backup" "$backup"; die "备份旧服务文件失败"; return 1; }; had_service=1; fi
+ if [[ -f "$SERVICE_FILE" ]]; then
+   if ! service_backup="$(mktemp "$CONFIG_DIR/.service.XXXXXX")"; then
+     rm -f "$temp" "$backup"
+     die "创建旧服务文件备份临时文件失败；现有部署未改动"
+     return 1
+   fi
+   if ! cp -a "$SERVICE_FILE" "$service_backup"; then
+     rm -f "$temp" "$service_backup" "$backup"
+     die "备份旧服务文件失败"
+     return 1
+   fi
+   had_service=1
+ fi
  if ! service_temp="$(mktemp "${SERVICE_FILE}.XXXXXX")"; then
    rm -f "$temp"
    [[ -n "$service_backup" ]] && rm -f "$service_backup"
