@@ -284,7 +284,11 @@ write_config_and_restart() {
    die "创建临时配置文件失败；现有配置未改动"
    return 1
  fi
- if ! generate_config > "$temp"; then rm -f "$temp"; return 1; fi
+ if ! generate_config > "$temp"; then
+   rm -f "$temp"
+   die "生成 Xray 配置失败；现有配置未改动"
+   return 1
+ fi
  if ! chown root:"$group" "$temp" || ! chmod 0640 "$temp"; then
    rm -f "$temp"
    die "设置临时配置文件权限失败；现有配置未改动"
