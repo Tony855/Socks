@@ -104,6 +104,17 @@ def load(path):
                     raise ValueError(f"{section}.{name}.addresses 包含无效地址 {value!r}") from exc
     return doc
 
+def ethernet_entry(doc, key, path):
+    """Return a validated Ethernet entry or a clear configuration error."""
+    network = doc.get("network")
+    ethernets = network.get("ethernets") if isinstance(network, dict) else None
+    if not isinstance(ethernets, dict):
+        raise ValueError(f"{path}: network.ethernets 必须是映射")
+    entry = ethernets.get(key)
+    if not isinstance(entry, dict):
+        raise ValueError(f"{path}: 未找到有效的 Ethernet 条目 {key!r}")
+    return entry
+
 def available_count(net, used):
     # RFC 6164 permits both addresses in a /127 point-to-point subnet.
     reserved = 0 if net.prefixlen == 127 else 1
@@ -220,10 +231,9 @@ def cmd_gen(a):
                         except ValueError as exc: raise ValueError(f"无效地址 {value!r}：{path}") from exc
         except Exception as exc:
             raise ValueError(f"无法安全检查 Netplan 文件 {path}：{exc}") from exc
-    eth = load(a.file)["network"]["ethernets"][a.key]
+    eth = ethernet_entry(load(a.file), a.key, a.file)
     for value in (eth.get("addresses") or []):
-        try: used.add(ipaddress.ip_interface(value).ip)
-        except ValueError: pass
+        used.add(ipaddress.ip_interface(value).ip)
     available = available_count(net, used)
     if a.count > available:
         raise ValueError(f"前缀 {net} 剩余可用地址不足，最多约 {max(0, available)} 个")
@@ -267,7 +277,7 @@ def atomic_write(path, content):
 
 def cmd_write(a):
     doc = load(a.file)
-    eth = doc["network"]["ethernets"][a.key]
+    eth = ethernet_entry(doc, a.key, a.file)
     addrs = list(eth.get("addresses") or [])
     if a.mode == "overwrite":
         addrs = [x for x in addrs if ipaddress.ip_interface(x).version == 4]
