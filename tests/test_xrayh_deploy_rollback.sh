@@ -18,7 +18,15 @@ cat > "$tmp/bin/systemctl" <<'MOCK'
 printf '%s\n' "$*" >> "$SYSTEMCTL_CALL_LOG"
 if [[ "$1" == daemon-reload && "${FAIL_SYSTEMCTL_DAEMON_RELOAD:-0}" == 1 ]]; then exit 1; fi
 if [[ "$1" == enable && "${FAIL_SYSTEMCTL_ENABLE:-0}" == 1 ]]; then exit 1; fi
+if [[ "$1" == enable ]]; then printf 'enabled\\n' > "$MOCK_ENABLED_STATE"; exit 0; fi
+if [[ "$1" == disable ]]; then printf 'disabled\\n' > "$MOCK_ENABLED_STATE"; exit 0; fi
+if [[ "$1" == is-enabled ]]; then grep -Fxq enabled "$MOCK_ENABLED_STATE"; exit $?; fi
 if [[ "$1" == restart && "${FAIL_SYSTEMCTL_RESTART:-0}" == 1 ]]; then exit 1; fi
+if [[ "$1" == restart && "${FAIL_SYSTEMCTL_RESTART_FIRST_ONLY:-0}" == 1 ]]; then
+  count="$(grep -c '^restart' "$SYSTEMCTL_CALL_LOG" || true)"
+  (( count < 2 )) || exit 0
+  exit 1
+fi
 if [[ "$1" == is-active ]]; then
   if [[ "${FAIL_SYSTEMCTL_IS_ACTIVE_AFTER_FIRST:-0}" == 1 ]]; then
     count="$(grep -c '^is-active' "$SYSTEMCTL_CALL_LOG" || true)"
@@ -94,6 +102,8 @@ chmod +x "$tmp/bin/install"
 export SERVICE_FILE CONFIG_FILE LOG_DIR CONFIG_DIR
 export PATH="$tmp/bin:$PATH"
 export SYSTEMCTL_CALL_LOG="$tmp/systemctl.log"
+export MOCK_ENABLED_STATE="$tmp/systemd-enabled-state"
+printf 'enabled\\n' > "$MOCK_ENABLED_STATE"
 : > "$SYSTEMCTL_CALL_LOG"
 
 # Public plaintext ingress requires an explicit operator security acknowledgment.
@@ -435,6 +445,24 @@ old_config_backup="$(sed -n 's/.*旧配置备份保留在：//p' "$tmp/old-servi
 [[ -n "$old_config_backup" && -f "$old_config_backup" ]] || { echo 'FAIL: rollback recovery backup was not retained after old service active failure' >&2; exit 1; }
 echo 'PASS: rollback verifies restored old service active state and retains recovery backup on failure'
 unset FAIL_XRAY_EGRESS FAIL_SYSTEMCTL_IS_ACTIVE_AFTER_FIRST
+
+# A failed upgrade must restore the previous systemd enabled/disabled state.
+unset FAIL_SYSTEMCTL_ENABLE FAIL_SYSTEMCTL_DAEMON_RELOAD FAIL_SYSTEMCTL_RESTART FAIL_XRAY_LISTENER FAIL_XRAY_EGRESS
+printf 'disabled\\n' > "$MOCK_ENABLED_STATE"
+export FAIL_SYSTEMCTL_RESTART_FIRST_ONLY=1
+printf 'old-config\\n' > "$CONFIG_FILE"
+printf 'old-service\\n' > "$SERVICE_FILE"
+: > "$SYSTEMCTL_CALL_LOG"
+if write_config_and_restart > "$tmp/disabled-state-rollback.log" 2>&1; then
+  echo 'FAIL: deployment unexpectedly succeeded after the candidate restart failed' >&2
+  exit 1
+fi
+grep -Fxq disabled "$MOCK_ENABLED_STATE" || { echo 'FAIL: rollback changed a previously disabled service to enabled' >&2; cat "$SYSTEMCTL_CALL_LOG" >&2; exit 1; }
+grep -Fxq 'old-config' "$CONFIG_FILE" || { echo 'FAIL: disabled-state rollback did not restore old config' >&2; exit 1; }
+grep -Fxq 'old-service' "$SERVICE_FILE" || { echo 'FAIL: disabled-state rollback did not restore old service unit' >&2; exit 1; }
+grep -Fxq 'disable xrayH-ipv6.service' "$SYSTEMCTL_CALL_LOG" || { echo 'FAIL: rollback did not restore the disabled state' >&2; exit 1; }
+echo 'PASS: failed upgrade preserved the previously disabled systemd state'
+unset FAIL_SYSTEMCTL_RESTART_FIRST_ONLY
 
 # First-install failure must remove candidate files because no previous deployment exists.
 unset FAIL_SYSTEMCTL_RESTART
