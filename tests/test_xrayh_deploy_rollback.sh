@@ -470,10 +470,10 @@ unset FAIL_SYSTEMCTL_RESTART_FIRST_ONLY
 
 # An is-enabled query error must stop before replacing either existing file.
 unset FAIL_SYSTEMCTL_RESTART_FIRST_ONLY FAIL_SYSTEMCTL_ENABLE FAIL_SYSTEMCTL_DAEMON_RELOAD FAIL_SYSTEMCTL_RESTART
-printf 'enabled\\n' > "$MOCK_ENABLED_STATE"
+printf 'enabled\n' > "$MOCK_ENABLED_STATE"
 export FAIL_SYSTEMCTL_IS_ENABLED=1
-printf 'old-config\\n' > "$CONFIG_FILE"
-printf 'old-service\\n' > "$SERVICE_FILE"
+printf 'old-config\n' > "$CONFIG_FILE"
+printf 'old-service\n' > "$SERVICE_FILE"
 : > "$SYSTEMCTL_CALL_LOG"
 if write_config_and_restart > "$tmp/is-enabled-query-failure.log" 2>&1; then
   echo 'FAIL: deployment unexpectedly continued after systemctl is-enabled failed' >&2
