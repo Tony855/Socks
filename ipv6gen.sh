@@ -350,7 +350,7 @@ verify() {
   total=$(grep -c . <<< "$want" || true)
   for i in $(seq 1 30); do
     sleep 2
-    live=$(ip -6 -o addr show dev "$IFACE" | awk '{print $3}')
+    live=$(ip -6 -o addr show dev "$IFACE" | awk '{print $4}')
     ok=0
     while read -r a; do
       [[ -z $a ]] && continue
