@@ -50,10 +50,21 @@ if [[ "${1:-}" == "-a" && "${FAIL_SERVICE_CP:-0}" == 1 && "${2:-}" == "${SERVICE
 exec /bin/cp "$@"
 MOCK_CP
 chmod +x "$tmp/bin/cp"
+cat > "$tmp/bin/touch" <<'MOCK_TOUCH'
+#!/usr/bin/env bash
+if [[ "${FAIL_LOG_TOUCH:-0}" == 1 ]]; then
+  for path in "$@"; do
+    case "$path" in */access.log|*/error.log) exit 1;; esac
+  done
+fi
+exec /usr/bin/touch "$@"
+MOCK_TOUCH
+chmod +x "$tmp/bin/touch"
 cat > "$tmp/bin/chown" <<'MOCK_CHOWN'
 #!/usr/bin/env bash
 if [[ "${FAIL_CONFIG_CHOWN:-0}" == 1 ]]; then case "${!#}" in *.config.*.json) exit 1;; esac; fi
 if [[ "${FAIL_SERVICE_CHOWN:-0}" == 1 ]]; then case "${!#}" in *.service.*) exit 1;; esac; fi
+if [[ "${FAIL_LOG_CHOWN:-0}" == 1 ]]; then case "$*" in *access.log*|*error.log*) exit 1;; esac; fi
 exec /bin/chown "$@"
 MOCK_CHOWN
 chmod +x "$tmp/bin/chown"
@@ -61,6 +72,7 @@ cat > "$tmp/bin/chmod" <<'MOCK_CHMOD'
 #!/usr/bin/env bash
 if [[ "${FAIL_CONFIG_CHMOD:-0}" == 1 ]]; then case "${!#}" in *.config.*.json) exit 1;; esac; fi
 if [[ "${FAIL_SERVICE_CHMOD:-0}" == 1 ]]; then case "${!#}" in "$SERVICE_FILE".*) exit 1;; esac; fi
+if [[ "${FAIL_LOG_CHMOD:-0}" == 1 ]]; then case "$*" in *access.log*|*error.log*) exit 1;; esac; fi
 exec /bin/chmod "$@"
 MOCK_CHMOD
 chmod +x "$tmp/bin/chmod"
@@ -99,6 +111,22 @@ INBOUND_USER=test
 INBOUND_PASS=test
 INBOUND_UUID=11111111-1111-4111-8111-111111111111
 EGRESS_IPV6=2001:4860:4860::1
+
+# Log preparation failures must stop deployment before replacing existing config or unit.
+for log_case in touch chown chmod; do
+  printf '%s\n' old-config > "$CONFIG_FILE"
+  printf '%s\n' old-service > "$SERVICE_FILE"
+  export "FAIL_LOG_${log_case^^}=1"
+  if write_config_and_restart > "$tmp/log-$log_case.log" 2>&1; then
+    echo "FAIL: deployment unexpectedly succeeded on log $log_case failure" >&2
+    exit 1
+  fi
+  grep -Fxq 'old-config' "$CONFIG_FILE" || { echo "FAIL: log $log_case failure changed old config" >&2; exit 1; }
+  grep -Fxq 'old-service' "$SERVICE_FILE" || { echo "FAIL: log $log_case failure changed old service" >&2; exit 1; }
+  grep -Fq '日志' "$tmp/log-$log_case.log" || { echo "FAIL: log $log_case failure was not reported" >&2; cat "$tmp/log-$log_case.log" >&2; exit 1; }
+  unset "FAIL_LOG_${log_case^^}"
+  echo "PASS: log $log_case failure stopped deployment before config replacement"
+done
 
 # Config temp permission failures must leave the old deployment untouched and clean candidate files.
 for perm_case in chown chmod; do

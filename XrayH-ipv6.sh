@@ -246,10 +246,26 @@ write_config_and_restart() {
  is_local_ipv6 "$EGRESS_IPV6" || { die "IPv6 出站地址必须是已配置在本机网卡上的公网 IPv6"; return 1; }
  local group temp backup="" service_temp="" service_backup="" had_service=0
  group="$(id -gn nobody)"
- install -d -o root -g "$group" -m 0750 "$CONFIG_DIR"
- install -d -o nobody -g "$group" -m 0750 "$LOG_DIR"
- touch "$LOG_DIR/access.log" "$LOG_DIR/error.log"
- chown nobody:"$group" "$LOG_DIR/access.log" "$LOG_DIR/error.log"; chmod 0640 "$LOG_DIR/access.log" "$LOG_DIR/error.log"
+ if ! install -d -o root -g "$group" -m 0750 "$CONFIG_DIR"; then
+   die "创建配置目录失败：$CONFIG_DIR"
+   return 1
+ fi
+ if ! install -d -o nobody -g "$group" -m 0750 "$LOG_DIR"; then
+   die "创建日志目录失败：$LOG_DIR"
+   return 1
+ fi
+ if ! touch "$LOG_DIR/access.log" "$LOG_DIR/error.log"; then
+   die "创建 Xray 日志文件失败：$LOG_DIR"
+   return 1
+ fi
+ if ! chown nobody:"$group" "$LOG_DIR/access.log" "$LOG_DIR/error.log"; then
+   die "设置 Xray 日志文件所有权失败：$LOG_DIR"
+   return 1
+ fi
+ if ! chmod 0640 "$LOG_DIR/access.log" "$LOG_DIR/error.log"; then
+   die "设置 Xray 日志文件权限失败：$LOG_DIR"
+   return 1
+ fi
  temp="$(mktemp "$CONFIG_DIR/.config.XXXXXX.json")"
  if ! generate_config > "$temp"; then rm -f "$temp"; return 1; fi
  if ! chown root:"$group" "$temp" || ! chmod 0640 "$temp"; then
