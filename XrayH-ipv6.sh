@@ -219,6 +219,11 @@ generate_config() {
 write_config_and_restart() {
  [[ "$EUID" -eq 0 ]] || { die "请使用 root 运行"; return 1; }
  [[ "${INBOUND_SECURITY_ACK:-0}" == 1 ]] || { die "公网入站未启用 TLS；请先配置主机/云防火墙来源 IP 白名单，并设置 INBOUND_SECURITY_ACK=1 确认风险"; return 1; }
+ local firewall_ports="TCP ${INBOUND_PORT}"
+ if [[ "${INBOUND_PROTOCOL:-}" == socks && "${SOCKS_UDP_ENABLED:-true}" == true ]]; then
+   firewall_ports+=" + UDP ${INBOUND_PORT}"
+ fi
+ log "安全警告：当前入站未启用 TLS；INBOUND_SECURITY_ACK=1 仅表示操作者确认风险，不会检查或配置主机防火墙、云安全组或来源 IP 白名单。请将 ${firewall_ports} 入站来源限制为可信客户端 IP。"
  preflight_dependencies || return 1
  resolve_xray_bin || return 1
  validate_xray_path || return 1
