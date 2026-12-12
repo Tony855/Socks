@@ -49,6 +49,9 @@ EOF
 }
 
 # ---------- 内嵌 Python 辅助脚本 ----------
+command -v python3 >/dev/null 2>&1 || { echo "缺少 Python 3，请先安装 python3" >&2; exit 1; }
+python3 -c 'import yaml' >/dev/null 2>&1 || { echo "缺少 Python PyYAML 模块，请安装 python3-yaml 或执行 python3 -m pip install PyYAML" >&2; exit 1; }
+command -v ip >/dev/null 2>&1 || { echo "缺少 ip 命令，请安装 iproute2" >&2; exit 1; }
 TMPPY=$(mktemp /tmp/ipv6gen.XXXXXX.py)
 trap 'rm -f "$TMPPY"' EXIT
 cat > "$TMPPY" <<'PY'
@@ -62,7 +65,7 @@ def dump(doc):
     return yaml.safe_dump(doc, default_flow_style=False, sort_keys=False)
 
 def cmd_find(a):
-    files = [a.file] if a.file else sorted(glob.glob("/etc/netplan/*.yaml"))
+    files = [a.file] if a.file else sorted(glob.glob("/etc/netplan/*.yaml") + glob.glob("/etc/netplan/*.yml"))
     for path in files:
         try:
             doc = load(path)
@@ -85,7 +88,7 @@ def live_used(iface):
 
 def cmd_gen(a):
     if not 1 <= a.plen <= 127:
-        raise ValueError("前缀长度必须在 1..124 之间")
+        raise ValueError("前缀长度必须在 1..127 之间")
     if not 1 <= a.count <= 4096:
         raise ValueError("生成数量必须在 1..4096 之间")
     net = ipaddress.IPv6Network(f"{a.cur.split('/')[0]}/{a.plen}", strict=False)
@@ -96,15 +99,22 @@ def cmd_gen(a):
         if len(fields) >= 4:
             try: used.add(ipaddress.ip_interface(fields[3]).ip)
             except ValueError: pass
-    for path in sorted(glob.glob("/etc/netplan/*.yaml")):
+    netplan_files = sorted(set(glob.glob("/etc/netplan/*.yaml") + glob.glob("/etc/netplan/*.yml")))
+    for path in netplan_files:
         try:
             doc = load(path)
-            for cfg in ((doc.get("network") or {}).get("ethernets") or {}).values():
-                for value in (cfg or {}).get("addresses") or []:
+            if not isinstance(doc, dict): raise ValueError("YAML 根节点必须是映射")
+            network = doc.get("network") or {}
+            if not isinstance(network, dict): raise ValueError("network 节点格式错误")
+            ethernets = network.get("ethernets") or {}
+            if not isinstance(ethernets, dict): raise ValueError("ethernets 节点格式错误")
+            for cfg in ethernets.values():
+                if not isinstance(cfg, dict): raise ValueError(f"网卡配置格式错误：{path}")
+                for value in (cfg.get("addresses") or []):
                     try: used.add(ipaddress.ip_interface(value).ip)
-                    except ValueError: pass
-        except Exception:
-            if os.path.realpath(path) == os.path.realpath(a.file): raise
+                    except ValueError as exc: raise ValueError(f"无效地址 {value!r}：{path}") from exc
+        except Exception as exc:
+            raise ValueError(f"无法安全检查 Netplan 文件 {path}：{exc}") from exc
     eth = load(a.file)["network"]["ethernets"][a.key]
     for value in (eth.get("addresses") or []):
         try: used.add(ipaddress.ip_interface(value).ip)
@@ -172,7 +182,9 @@ def cmd_export(a):
     try:
         with os.fdopen(fd, "w") as f:
             f.write(header + dump(doc)); f.flush(); os.fsync(f.fileno())
-        os.chmod(tmp, 0o600); os.replace(tmp, a.out)
+        os.chmod(tmp, 0o600)
+        # link() 在目标已存在时原子失败，避免覆盖用户文件或跟随符号链接。
+        os.link(tmp, a.out)
     finally:
         if os.path.exists(tmp): os.unlink(tmp)
 
@@ -284,11 +296,11 @@ verify() {
   total=$(grep -c . <<< "$want" || true)
   for i in $(seq 1 30); do
     sleep 2
-    live=$(ip -6 addr show dev "$IFACE")
+    live=$(ip -6 -o addr show dev "$IFACE" | awk '{print $3}')
     ok=0
     while read -r a; do
       [[ -z $a ]] && continue
-      grep -qF "${a%/*}" <<< "$live" && ok=$((ok+1))
+      awk -F/ -v wanted="${a%/*}" '$1 == wanted { found=1 } END { exit !found }' <<< "$live" && ok=$((ok+1))
     done <<< "$want"
     echo "  等待地址生效... $ok / $total"
     (( ok == total )) && break
@@ -296,7 +308,7 @@ verify() {
   echo "  最终生效: $ok / $total"
   while read -r a; do
     [[ -z $a ]] && continue
-    grep -qF "${a%/*}" <<< "$live" || missing+=("$a")
+    awk -F/ -v wanted="${a%/*}" '$1 == wanted { found=1 } END { exit !found }' <<< "$live" || missing+=("$a")
   done <<< "$want"
   if (( ${#missing[@]} > 0 )); then
     echo "  未生效地址 ${#missing[@]} 个（前 10 个）:" >&2
@@ -320,16 +332,24 @@ check_one() {
 
 # 并发检测一组地址并汇总
 check_connectivity() {
-  local list=$1 tmp ok fail
+  local list=$1 tmp ok fail total results
   list=$(grep . <<< "$list" || true)
   [[ -z $list ]] && { echo "没有需要检测的地址"; return 0; }
   tmp=$(mktemp)
   export -f check_one
   export TARGET
-  echo "连通性检测（目标 $TARGET，并发 $JOBS，共 $(grep -c . <<< "$list") 个）..."
+  total=$(grep -c . <<< "$list")
+  echo "连通性检测（目标 $TARGET，并发 $JOBS，共 $total 个）..."
   printf '%s\n' "$list" | xargs -P "$JOBS" -I{} bash -c 'check_one "$1"' _ {} > "$tmp" || true
   ok=$(grep -c '^OK ' "$tmp" || true)
   fail=$(grep -c '^FAIL ' "$tmp" || true)
+  results=$((ok + fail))
+  if (( results != total )); then
+    echo "  检测结果不完整：收到 $results/$total 条结果，按失败处理。" >&2
+    sed -n '1,20p' "$tmp" >&2
+    rm -f "$tmp"
+    return 1
+  fi
   echo "  连通: $ok    不通: $fail"
   if (( fail > 0 )); then
     echo "  不通地址（前 20 个）:"
@@ -355,6 +375,7 @@ pause() {
 # $1 = append | overwrite
 apply_config() {
   local mode=$1 new bak
+  command -v netplan >/dev/null 2>&1 || { echo "缺少 netplan 命令，请先安装 netplan.io" >&2; return 1; }
   refresh_info || return 1
   need_cur || return 1
   if [[ $mode == overwrite ]]; then
@@ -405,7 +426,10 @@ export_config() {
 
   out=${EXPORT_OUT:-$HOME/ipv6-$IFACE-$(date +%Y%m%d%H%M%S).yaml}
   py export --iface "$IFACE" --key "$ETH_KEY" --file "$NETPLAN_FILE" \
-            --mac "$MAC" --out "$out" --addrs "${addrs[@]}"
+            --mac "$MAC" --out "$out" --addrs "${addrs[@]}" || {
+    echo "导出失败；若目标文件已存在，请指定新的 -o 路径。" >&2
+    return 1
+  }
 
   echo "新地址:"
   sed 's/^/  /' <<< "$new"
