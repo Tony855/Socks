@@ -17,7 +17,10 @@ cat > "$tmp/bin/systemctl" <<'MOCK'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$SYSTEMCTL_CALL_LOG"
 if [[ "$1" == daemon-reload && "${FAIL_SYSTEMCTL_DAEMON_RELOAD:-0}" == 1 ]]; then exit 1; fi
-if [[ "$1" == enable && "${FAIL_SYSTEMCTL_ENABLE:-0}" == 1 ]]; then exit 1; fi
+if [[ "$1" == enable && "${FAIL_SYSTEMCTL_ENABLE:-0}" == 1 ]]; then
+  count="$(grep -c '^enable' "$SYSTEMCTL_CALL_LOG" || true)"
+  (( count < 1 )) && exit 1
+fi
 if [[ "$1" == enable ]]; then printf 'enabled\n' > "$MOCK_ENABLED_STATE"; exit 0; fi
 if [[ "$1" == disable ]]; then printf 'disabled\n' > "$MOCK_ENABLED_STATE"; exit 0; fi
 if [[ "$1" == is-enabled ]]; then grep -Fxq enabled "$MOCK_ENABLED_STATE"; exit $?; fi
@@ -450,8 +453,8 @@ unset FAIL_XRAY_EGRESS FAIL_SYSTEMCTL_IS_ACTIVE_AFTER_FIRST
 unset FAIL_SYSTEMCTL_ENABLE FAIL_SYSTEMCTL_DAEMON_RELOAD FAIL_SYSTEMCTL_RESTART FAIL_XRAY_LISTENER FAIL_XRAY_EGRESS
 printf 'disabled\n' > "$MOCK_ENABLED_STATE"
 export FAIL_SYSTEMCTL_RESTART_FIRST_ONLY=1
-printf 'old-config\\n' > "$CONFIG_FILE"
-printf 'old-service\\n' > "$SERVICE_FILE"
+printf 'old-config\n' > "$CONFIG_FILE"
+printf 'old-service\n' > "$SERVICE_FILE"
 : > "$SYSTEMCTL_CALL_LOG"
 if write_config_and_restart > "$tmp/disabled-state-rollback.log" 2>&1; then
   echo 'FAIL: deployment unexpectedly succeeded after the candidate restart failed' >&2
