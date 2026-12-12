@@ -51,7 +51,8 @@ INBOUND_PORT="$proxy_port" INBOUND_USER=udp-test INBOUND_PASS=udp-test-pass
 INBOUND_UUID=11111111-1111-4111-8111-111111111111
 EGRESS_IPV6="$source_ipv6" EGRESS_STRATEGY=ForceIPv6 IPV4_MODE=local
 SOCKS_UDP_ENABLED=true
-generate_config > "$tmp/server.json"
+generate_config | jq --arg access "$tmp/access.log" --arg error "$tmp/error.log" '.log.access=$access | .log.error=$error' > "$tmp/server.json"
+touch "$tmp/access.log" "$tmp/error.log"
 "$xray_bin" run -test -config "$tmp/server.json"
 "$xray_bin" run -config "$tmp/server.json" >"$tmp/xray.log" 2>&1 & pids+=("$!")
 python3 - "$proxy_port" "$target_ipv6" "$target_port" <<'PY'
