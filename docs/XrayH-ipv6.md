@@ -142,6 +142,7 @@ bash tests/test_xrayh_ipv6.sh XrayH-ipv6.sh
 - `INBOUND_SECURITY_ACK=1` 或交互时输入 `YES`，只代表操作者确认已理解风险；脚本不会读取、创建或验证 UFW、nftables、iptables 规则，也不会验证云安全组或来源 IP 白名单。
 - 请在主机防火墙和云安全组同时限制来源为可信客户端公网 IP/CIDR。NAT 模式还要在上游 NAT/路由器设置相同的端口转发与访问限制。
 - SOCKS5 默认 `SOCKS_UDP_ENABLED=true`，因此默认端口需要同时允许 TCP 和 UDP。HTTP/VMess 只需要 TCP。若设置 `SOCKS_UDP_ENABLED=false`，SOCKS5 只需要 TCP。
+- SOCKS/HTTP 用户名不能包含冒号，用户名和密码不能包含 CR/LF 换行符；密码可以包含冒号。
 - 防火墙端口必须与安装时输入的端口一致；下表的 21080 仅为默认示例。
 
 - `INBOUND_SECURITY_ACK=1` or typing `YES` interactively only records that the operator acknowledges the risk. The script does not read, create, or verify UFW, nftables, or iptables rules, and does not verify cloud security groups or source IP allowlists.

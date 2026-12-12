@@ -202,8 +202,22 @@ generate_config() {
  if [[ "$proto" == socks && "$udp" != true && "$udp" != false ]]; then
    die "SOCKS_UDP_ENABLED 只支持 true/false"; return 1
  fi
- if [[ "$proto" != vmess && ( -z "$INBOUND_USER" || -z "$INBOUND_PASS" ) ]]; then
-   die "公网 SOCKS/HTTP 入站必须设置非空用户名和密码"; return 1
+ if [[ "$proto" != vmess ]]; then
+   if [[ -z "$INBOUND_USER" || -z "$INBOUND_PASS" ]]; then
+     die "公网 SOCKS/HTTP 入站必须设置非空用户名和密码"; return 1
+   fi
+   if [[ "$INBOUND_USER" == *:* ]]; then
+     die "SOCKS/HTTP 用户名不能包含冒号（代理认证使用冒号分隔用户名和密码）"; return 1
+   fi
+   if ! python3 - "$INBOUND_USER" "$INBOUND_PASS" <<'PY'
+import sys
+if any(ord(char) in (10, 13) for value in sys.argv[1:] for char in value):
+    print("SOCKS/HTTP 用户名和密码不能包含换行符", file=sys.stderr)
+    sys.exit(1)
+PY
+   then
+     die "SOCKS/HTTP 用户名和密码不能包含换行符"; return 1
+   fi
  fi
  if [[ "$proto" == vmess ]] && ! valid_uuid "$INBOUND_UUID"; then die "本地 VMess UUID 无效"; return 1; fi
  valid_global_ipv6 "$EGRESS_IPV6" || { die "IPv6 出站地址无效"; return 1; }

@@ -220,6 +220,15 @@ INBOUND_USER=test-user; INBOUND_PASS=""
 if generate_config >/dev/null 2>&1; then fail 'empty SOCKS password accepted'; fi
 INBOUND_PROTOCOL=http; INBOUND_USER=""; INBOUND_PASS=""
 if generate_config >/dev/null 2>&1; then fail 'unauthenticated HTTP accepted'; fi
+INBOUND_PROTOCOL=socks; INBOUND_USER='bad:user'; INBOUND_PASS=secret
+if generate_config >/dev/null 2>&1; then fail 'SOCKS username containing colon accepted'; fi
+INBOUND_USER="$(python3 -c 'print("bad" + chr(10) + "user", end="")')"; INBOUND_PASS=secret
+if generate_config >/dev/null 2>&1; then fail 'SOCKS username containing newline accepted'; fi
+INBOUND_USER=test-user; INBOUND_PASS="$(python3 -c 'print("bad" + chr(13) + "pass", end="")')"
+if generate_config >/dev/null 2>&1; then fail 'SOCKS password containing carriage return accepted'; fi
+INBOUND_USER=test-user; INBOUND_PASS='colon:password'
+generate_config > "$tmp/socks-colon-password.json" || fail 'SOCKS password containing colon should remain valid'
+jq -e '.inbounds[0].settings.accounts[0].pass=="colon:password"' "$tmp/socks-colon-password.json" >/dev/null || fail 'SOCKS colon password was changed'
 INBOUND_PROTOCOL=vmess; INBOUND_UUID=bad-uuid
 if generate_config >/dev/null 2>&1; then fail 'invalid VMess UUID accepted'; fi
 INBOUND_UUID=11111111-1111-4111-8111-111111111111; INBOUND_PORT=0
