@@ -192,9 +192,18 @@ PY
 
 # Atomic writes must reject directories and other non-regular targets.
 mkdir "$tmp/netplan-dir"
-if python3 "$tmp/helper.py" write --file "$tmp/netplan-dir" --key eth0 --mode append --addrs 2001:db8::8/64; then
-  echo "ERROR: write unexpectedly accepted a directory target" >&2
-  exit 1
-fi
+python3 - "$tmp/helper.py" "$tmp/netplan-dir" <<'PY'
+import ast, os, sys, tempfile
+tree = ast.parse(open(sys.argv[1]).read())
+node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "atomic_write")
+ns = {"os": os, "tempfile": tempfile}
+exec(compile(ast.Module(body=[node], type_ignores=[]), "<atomic_write>", "exec"), ns)
+try:
+    ns["atomic_write"](sys.argv[2], "not a file")
+except ValueError:
+    pass
+else:
+    raise AssertionError("atomic_write accepted a directory target")
+PY
 
 echo "ipv6gen static and helper regression tests passed"
