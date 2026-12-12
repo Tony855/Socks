@@ -86,4 +86,35 @@ chmod 640 "$tmp/netplan.yaml"
 python3 "$tmp/helper.py" write --file "$tmp/netplan.yaml" --key eth0 --mode append --addrs 2001:db8::6/64
 [[ $(stat -c '%a' "$tmp/netplan.yaml") == 640 ]]
 
+# A symlink target must not be replaced or followed during atomic writes.
+cp "$tmp/netplan.yaml" "$tmp/symlink-target.yaml"
+ln -s "$tmp/symlink-target.yaml" "$tmp/netplan-link.yaml"
+if python3 "$tmp/helper.py" write --file "$tmp/netplan-link.yaml" --key eth0 --mode append --addrs 2001:db8::7/64; then
+  echo "ERROR: write unexpectedly accepted a Netplan symlink" >&2
+  exit 1
+fi
+[[ -L "$tmp/netplan-link.yaml" ]]
+cmp -s "$tmp/netplan.yaml" "$tmp/symlink-target.yaml"
+
+# Interface discovery must fail closed on malformed Netplan instead of skipping it.
+printf 'network: [broken\n' > "$tmp/malformed.yaml"
+if python3 "$tmp/helper.py" find --iface eth0 --file "$tmp/malformed.yaml"; then
+  echo "ERROR: interface discovery ignored malformed Netplan" >&2
+  exit 1
+fi
+
+# The reserved subnet-router anycast address is excluded exactly once.
+python3 - "$tmp/helper.py" <<'PY'
+import ast, ipaddress, sys
+tree = ast.parse(open(sys.argv[1]).read())
+node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "available_count")
+ns = {"ipaddress": ipaddress}
+exec(compile(ast.Module(body=[node], type_ignores=[]), "<available_count>", "exec"), ns)
+net = ipaddress.IPv6Network("2001:db8::/126")
+assert ns["available_count"](net, set()) == 3
+assert ns["available_count"](net, {net.network_address}) == 3
+assert ns["available_count"](net, {net.network_address + 1}) == 2
+assert ns["available_count"](ipaddress.IPv6Network("2001:db8::/127"), set()) == 1
+PY
+
 echo "ipv6gen static and helper regression tests passed"
