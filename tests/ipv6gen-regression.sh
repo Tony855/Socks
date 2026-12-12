@@ -50,6 +50,21 @@ if grep -qi 'macaddress' "$tmp/export.yaml"; then
 fi
 
 
+
+# Overwrite must refuse a device split across multiple Netplan fragments.
+cat > "$tmp/secondary.yaml" <<'YAML'
+network:
+  version: 2
+  ethernets:
+    eth0:
+      addresses:
+        - 2001:db8::99/64
+YAML
+if python3 "$tmp/helper.py" check-overwrite --file "$tmp/netplan.yaml" --key eth0 --iface eth0 --mac ''; then
+  echo "ERROR: overwrite accepted a device split across Netplan files" >&2
+  exit 1
+fi
+
 # Existing export targets must never be overwritten.
 printf 'user-owned file\n' > "$tmp/protected.yaml"
 if python3 "$tmp/helper.py" export --iface eth0 --key eth0 --file "$tmp/netplan.yaml" --out "$tmp/protected.yaml" --addrs 2001:db8::5/64; then
