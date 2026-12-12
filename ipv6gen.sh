@@ -209,7 +209,7 @@ def cmd_check_overwrite(a):
                     raise ValueError(f"{path}: {section}.{key}.set-name 必须是字符串")
                 mac = (mac_value or "").lower()
                 name = set_name or key
-                same_interface = key == a.key or name == a.iface or (a.mac and mac == a.mac.lower())
+                same_interface = name == a.iface or (a.mac and mac == a.mac.lower())
                 if same_interface and os.path.realpath(path) != target_real:
                     raise ValueError(
                         f"网卡 {a.iface} 同时定义在多个 Netplan 文件或设备类型中（发现 {path} 的 {section}.{key}）；"
