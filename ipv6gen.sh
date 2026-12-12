@@ -83,6 +83,23 @@ def live_used(iface):
                          capture_output=True, text=True).stdout
     return {ipaddress.ip_interface(l.split()[3]).ip for l in out.splitlines()}
 
+def cmd_check_overwrite(a):
+    files = sorted(set(glob.glob("/etc/netplan/*.yaml") + glob.glob("/etc/netplan/*.yml") + [a.file]))
+    for path in files:
+        doc = load(path)
+        if not isinstance(doc, dict): raise ValueError(f"Netplan YAML 根节点格式错误：{path}")
+        network = doc.get("network") or {}
+        if not isinstance(network, dict): raise ValueError(f"Netplan network 节点格式错误：{path}")
+        eths = network.get("ethernets") or {}
+        if not isinstance(eths, dict): raise ValueError(f"Netplan ethernets 节点格式错误：{path}")
+        for key, cfg in eths.items():
+            cfg = cfg or {}
+            mac = ((cfg.get("match") or {}).get("macaddress") or "").lower()
+            name = cfg.get("set-name") or key
+            same_interface = key == a.key or name == a.iface or (a.mac and mac == a.mac.lower())
+            if same_interface and os.path.realpath(path) != os.path.realpath(a.file):
+                raise ValueError(f"网卡 {a.iface} 同时定义在多个 Netplan 文件中（发现 {path}）；为避免只覆盖部分配置，已拒绝 overwrite")
+
 def cmd_gen(a):
     if not 1 <= a.plen <= 127:
         raise ValueError("前缀长度必须在 1..127 之间")
@@ -197,6 +214,12 @@ def main():
     f.add_argument("--mac", default="")
     f.add_argument("--file", default="")
 
+    o = sub.add_parser("check-overwrite")
+    o.add_argument("--file", required=True)
+    o.add_argument("--key", required=True)
+    o.add_argument("--iface", required=True)
+    o.add_argument("--mac", default="")
+
     g = sub.add_parser("gen")
     g.add_argument("--iface", required=True)
     g.add_argument("--key", required=True)
@@ -220,7 +243,7 @@ def main():
     e.add_argument("--addrs", nargs="+", required=True)
 
     a = p.parse_args()
-    {"find": cmd_find, "gen": cmd_gen, "write": cmd_write, "export": cmd_export}[a.cmd](a)
+    {"find": cmd_find, "check-overwrite": cmd_check_overwrite, "gen": cmd_gen, "write": cmd_write, "export": cmd_export}[a.cmd](a)
 
 main()
 PY
@@ -382,6 +405,7 @@ apply_config() {
   refresh_info || return 1
   need_cur || return 1
   if [[ $mode == overwrite ]]; then
+    py check-overwrite --file "$NETPLAN_FILE" --key "$ETH_KEY" --iface "$IFACE" --mac "$MAC" || return 1
     confirm "覆盖会删除 $NETPLAN_FILE 中条目 $ETH_KEY 的所有 IPv6 地址（保留 IPv4），确认？" \
       || { echo "已取消"; return 0; }
   fi
