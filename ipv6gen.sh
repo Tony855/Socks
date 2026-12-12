@@ -84,7 +84,7 @@ def live_used(iface):
     return {ipaddress.ip_interface(l.split()[3]).ip for l in out.splitlines()}
 
 def cmd_gen(a):
-    if not 1 <= a.plen <= 124:
+    if not 1 <= a.plen <= 127:
         raise ValueError("前缀长度必须在 1..124 之间")
     if not 1 <= a.count <= 4096:
         raise ValueError("生成数量必须在 1..4096 之间")
