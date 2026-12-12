@@ -113,6 +113,22 @@ if python3 "$tmp/helper.py" find --iface eth0 --file "$tmp/malformed.yaml"; then
   exit 1
 fi
 
+# Duplicate YAML mapping keys must be rejected instead of silently keeping the last value.
+cat > "$tmp/duplicate-keys.yaml" <<'YAML'
+network:
+  version: 2
+  ethernets:
+    eth0:
+      addresses:
+        - 2001:db8::10/64
+      addresses:
+        - 2001:db8::20/64
+YAML
+if python3 "$tmp/helper.py" find --iface eth0 --file "$tmp/duplicate-keys.yaml"; then
+  echo "ERROR: duplicate YAML mapping keys were accepted" >&2
+  exit 1
+fi
+
 # Discovery scans every fragment and rejects ambiguous duplicate interface definitions.
 python3 - "$tmp/helper.py" "$tmp/netplan.yaml" "$tmp/malformed.yaml" <<'PY'
 import argparse, ast, glob, sys, yaml
