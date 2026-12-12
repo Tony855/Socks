@@ -76,6 +76,7 @@ if write_config_and_restart > "$tmp/security-ack.log" 2>&1; then
   exit 1
 fi
 grep -Fq '公网入站未启用 TLS' "$tmp/security-ack.log" || { echo 'FAIL: missing security acknowledgment was not explained' >&2; exit 1; }
+grep -Fq '不会检查或配置主机防火墙、云安全组或来源 IP 白名单' "$script" || { echo 'FAIL: security acknowledgment must not imply firewall verification' >&2; exit 1; }
 export INBOUND_SECURITY_ACK=1
 
 # Bypass only host-specific address discovery and the real Xray binary.
@@ -349,3 +350,23 @@ echo 'PASS: first-install failure removed candidate files and disabled candidate
 
 grep -Fq 'backup="$CONFIG_FILE.bak.' "$script" && grep -Fq 'H%M%S).${BASHPID}"' "$script" || { echo 'FAIL: backup path must include a timestamp and PID suffix' >&2; exit 1; }
 echo 'PASS: config backup path includes a collision-resistant suffix'
+
+# Successful first-install path must print the exact firewall/TLS limitation.
+unset FAIL_SYSTEMCTL_ENABLE
+rm -f "$CONFIG_FILE" "$SERVICE_FILE"
+if ! write_config_and_restart > "$tmp/success.log" 2>&1; then
+  echo 'FAIL: mocked successful first deployment was rejected' >&2
+  cat "$tmp/success.log" >&2
+  exit 1
+fi
+grep -Fq '不会检查或配置主机防火墙、云安全组或来源 IP 白名单' "$tmp/success.log" || {
+  echo 'FAIL: successful deployment did not explain firewall verification limits' >&2
+  cat "$tmp/success.log" >&2
+  exit 1
+}
+grep -Fq 'TCP 21080 + UDP 21080' "$tmp/success.log" || {
+  echo 'FAIL: SOCKS UDP default firewall ports were not explained' >&2
+  cat "$tmp/success.log" >&2
+  exit 1
+}
+echo 'PASS: successful deployment clearly warns about TLS, firewall limits, and SOCKS UDP ports'
