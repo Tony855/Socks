@@ -87,6 +87,8 @@ def cmd_find(a):
                     print(path)
                     print(key)
                     return
+        except Exception as exc:
+            raise ValueError(f"无法读取 Netplan 文件 {path}：{exc}") from exc
     sys.exit(f"在 netplan 配置中未找到网卡 {a.iface}")
 
 def live_used(iface):
