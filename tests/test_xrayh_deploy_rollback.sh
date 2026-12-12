@@ -121,8 +121,8 @@ EGRESS_IPV6=2001:4860:4860::1
 
 # Directory creation failures must stop deployment before changing existing files.
 for dir_case in config log; do
-  printf '%s\\n' old-config > "$CONFIG_FILE"
-  printf '%s\\n' old-service > "$SERVICE_FILE"
+  printf '%s\n' old-config > "$CONFIG_FILE"
+  printf '%s\n' old-service > "$SERVICE_FILE"
   export "FAIL_INSTALL_${dir_case^^}_DIR=1"
   if write_config_and_restart > "$tmp/install-$dir_case-dir.log" 2>&1; then
     echo "FAIL: deployment unexpectedly succeeded when $dir_case directory creation failed" >&2
