@@ -88,8 +88,21 @@ def load(path):
         if not isinstance(devices, dict):
             raise ValueError(f"{section} 节点必须是映射")
         for name, cfg in devices.items():
+            if not isinstance(name, str) or not name:
+                raise ValueError(f"{section} 设备名称必须是非空字符串")
             if not isinstance(cfg, dict):
                 raise ValueError(f"{section}.{name} 配置必须是映射")
+            match = cfg.get("match", {})
+            if match is None:
+                match = {}
+            if not isinstance(match, dict):
+                raise ValueError(f"{section}.{name}.match 必须是映射")
+            macaddress = match.get("macaddress")
+            if macaddress is not None and not isinstance(macaddress, str):
+                raise ValueError(f"{section}.{name}.match.macaddress 必须是字符串")
+            set_name = cfg.get("set-name")
+            if set_name is not None and not isinstance(set_name, str):
+                raise ValueError(f"{section}.{name}.set-name 必须是字符串")
             if "addresses" not in cfg:
                 continue
             addresses = cfg["addresses"]
