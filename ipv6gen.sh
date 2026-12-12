@@ -50,7 +50,6 @@ EOF
 
 # ---------- 内嵌 Python 辅助脚本 ----------
 command -v python3 >/dev/null 2>&1 || { echo "缺少 Python 3，请先安装 python3" >&2; exit 1; }
-python3 -c 'import yaml' >/dev/null 2>&1 || { echo "缺少 Python PyYAML 模块，请安装 python3-yaml 或执行 python3 -m pip install PyYAML" >&2; exit 1; }
 command -v ip >/dev/null 2>&1 || { echo "缺少 ip 命令，请安装 iproute2" >&2; exit 1; }
 TMPPY=$(mktemp /tmp/ipv6gen.XXXXXX.py)
 trap 'rm -f "$TMPPY"' EXIT
@@ -108,11 +107,14 @@ def cmd_gen(a):
             if not isinstance(network, dict): raise ValueError("network 节点格式错误")
             ethernets = network.get("ethernets") or {}
             if not isinstance(ethernets, dict): raise ValueError("ethernets 节点格式错误")
-            for cfg in ethernets.values():
-                if not isinstance(cfg, dict): raise ValueError(f"网卡配置格式错误：{path}")
-                for value in (cfg.get("addresses") or []):
-                    try: used.add(ipaddress.ip_interface(value).ip)
-                    except ValueError as exc: raise ValueError(f"无效地址 {value!r}：{path}") from exc
+            for section in ("ethernets", "bridges", "bonds", "vlans", "tunnels", "wifis"):
+                devices = network.get(section) or {}
+                if not isinstance(devices, dict): raise ValueError(f"{section} 节点格式错误：{path}")
+                for cfg in devices.values():
+                    if not isinstance(cfg, dict): raise ValueError(f"网卡配置格式错误：{path}")
+                    for value in (cfg.get("addresses") or []):
+                        try: used.add(ipaddress.ip_interface(value).ip)
+                        except ValueError as exc: raise ValueError(f"无效地址 {value!r}：{path}") from exc
         except Exception as exc:
             raise ValueError(f"无法安全检查 Netplan 文件 {path}：{exc}") from exc
     eth = load(a.file)["network"]["ethernets"][a.key]
@@ -225,7 +227,10 @@ def main():
 main()
 PY
 
-py() { python3 "$TMPPY" "$@"; }
+py() {
+  python3 -c 'import yaml' >/dev/null 2>&1 || { echo "缺少 Python PyYAML 模块，请安装 python3-yaml 或执行 python3 -m pip install PyYAML" >&2; return 1; }
+  python3 "$TMPPY" "$@"
+}
 
 # ---------- 网卡与配置识别 ----------
 detect_iface() {
