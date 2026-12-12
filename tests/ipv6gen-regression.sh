@@ -155,7 +155,46 @@ net = ipaddress.IPv6Network("2001:db8::/126")
 assert ns["available_count"](net, set()) == 3
 assert ns["available_count"](net, {net.network_address}) == 3
 assert ns["available_count"](net, {net.network_address + 1}) == 2
-assert ns["available_count"](ipaddress.IPv6Network("2001:db8::/127"), set()) == 1
+net127 = ipaddress.IPv6Network("2001:db8::/127")
+assert ns["available_count"](net127, set()) == 2
+assert ns["available_count"](net127, {net127.network_address}) == 1
+assert ns["available_count"](net127, {net127.network_address + 1}) == 1
 PY
+
+# A /127 point-to-point subnet has two usable addresses (RFC 6164).
+python3 - "$tmp/helper.py" <<'PY'
+import ast, ipaddress, sys
+tree = ast.parse(open(sys.argv[1]).read())
+node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "cmd_gen")
+src = open(sys.argv[1]).read()
+gen_node = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "cmd_gen")
+assert "if host == 0 and net.prefixlen != 127" in ast.get_source_segment(src, gen_node)
+PY
+
+# Failed live-address discovery must propagate instead of returning an empty set.
+python3 - "$tmp/helper.py" <<'PY'
+import ast, subprocess, sys
+tree = ast.parse(open(sys.argv[1]).read())
+node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "live_used")
+class BrokenSubprocess:
+    @staticmethod
+    def run(*args, **kwargs):
+        raise subprocess.CalledProcessError(1, args[0])
+ns = {"subprocess": BrokenSubprocess, "ipaddress": __import__("ipaddress")}
+exec(compile(ast.Module(body=[node], type_ignores=[]), "<live_used>", "exec"), ns)
+try:
+    ns["live_used"]("eth0")
+except subprocess.CalledProcessError:
+    pass
+else:
+    raise AssertionError("live address discovery failure was silently ignored")
+PY
+
+# Atomic writes must reject directories and other non-regular targets.
+mkdir "$tmp/netplan-dir"
+if python3 "$tmp/helper.py" write --file "$tmp/netplan-dir" --key eth0 --mode append --addrs 2001:db8::8/64; then
+  echo "ERROR: write unexpectedly accepted a directory target" >&2
+  exit 1
+fi
 
 echo "ipv6gen static and helper regression tests passed"
