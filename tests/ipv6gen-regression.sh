@@ -103,6 +103,47 @@ if python3 "$tmp/helper.py" find --iface eth0 --file "$tmp/malformed.yaml"; then
   exit 1
 fi
 
+# Discovery scans every fragment and rejects ambiguous duplicate interface definitions.
+python3 - "$tmp/helper.py" "$tmp/netplan.yaml" "$tmp/malformed.yaml" <<'PY'
+import argparse, ast, glob, sys, yaml
+tree = ast.parse(open(sys.argv[1]).read())
+node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "cmd_find")
+class FakeGlob:
+    @staticmethod
+    def glob(_pattern): return sys.argv[2:4]
+ns = {"glob": FakeGlob, "load": lambda p: yaml.safe_load(open(p)), "sys": sys}
+exec(compile(ast.Module(body=[node], type_ignores=[]), "<cmd_find>", "exec"), ns)
+try:
+    ns["cmd_find"](argparse.Namespace(file="", iface="eth0", mac=""))
+except ValueError:
+    pass
+else:
+    raise AssertionError("discovery did not fail closed on a malformed later fragment")
+PY
+cat > "$tmp/duplicate-interface.yaml" <<'YAML'
+network:
+  version: 2
+  ethernets:
+    eth0:
+      dhcp4: true
+YAML
+python3 - "$tmp/helper.py" "$tmp/netplan.yaml" "$tmp/duplicate-interface.yaml" <<'PY'
+import argparse, ast, sys, yaml
+tree = ast.parse(open(sys.argv[1]).read())
+node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "cmd_find")
+class FakeGlob:
+    @staticmethod
+    def glob(_pattern): return sys.argv[2:4]
+ns = {"glob": FakeGlob, "load": lambda p: yaml.safe_load(open(p)), "sys": sys}
+exec(compile(ast.Module(body=[node], type_ignores=[]), "<cmd_find>", "exec"), ns)
+try:
+    ns["cmd_find"](argparse.Namespace(file="", iface="eth0", mac=""))
+except ValueError:
+    pass
+else:
+    raise AssertionError("discovery accepted duplicate interface definitions")
+PY
+
 # The reserved subnet-router anycast address is excluded exactly once.
 python3 - "$tmp/helper.py" <<'PY'
 import ast, ipaddress, sys
