@@ -59,9 +59,10 @@ def load(path):
         return yaml.safe_load(f) or {}
 
 def available_count(net, used):
-    # IPv6 has no broadcast address; reserve the subnet-router anycast address.
-    occupied = sum(1 for addr in used if addr in net and addr != net.network_address)
-    return max(0, net.num_addresses - 1 - occupied)
+    # RFC 6164 permits both addresses in a /127 point-to-point subnet.
+    reserved = 0 if net.prefixlen == 127 else 1
+    occupied = sum(1 for addr in used if addr in net and not (reserved and addr == net.network_address))
+    return max(0, net.num_addresses - reserved - occupied)
 
 def dump(doc):
     return yaml.safe_dump(doc, default_flow_style=False, sort_keys=False)
@@ -98,7 +99,7 @@ def cmd_find(a):
 
 def live_used(iface):
     out = subprocess.run(["ip", "-6", "-o", "addr", "show", "dev", iface],
-                         capture_output=True, text=True).stdout
+                         capture_output=True, text=True, check=True).stdout
     return {ipaddress.ip_interface(l.split()[3]).ip for l in out.splitlines()}
 
 def cmd_check_overwrite(a):
@@ -164,7 +165,7 @@ def cmd_gen(a):
     while len(new) < a.count and attempts < max_attempts:
         attempts += 1
         host = secrets.randbits(128 - a.plen)
-        if host == 0: continue
+        if host == 0 and net.prefixlen != 127: continue
         addr = net.network_address + host
         if addr in used: continue
         used.add(addr)
@@ -177,7 +178,10 @@ def atomic_write(path, content):
     import tempfile
     if os.path.islink(path):
         raise ValueError(f"拒绝原子替换符号链接：{path}")
-    st = os.stat(path)
+    st = os.lstat(path)
+    import stat
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"拒绝替换非普通文件：{path}")
     fd, tmp = tempfile.mkstemp(prefix=".ipv6gen.", suffix=".tmp", dir=os.path.dirname(os.path.abspath(path)))
     try:
         with os.fdopen(fd, "w") as f:
