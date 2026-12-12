@@ -242,7 +242,10 @@ for bad_yaml in \
   'network: null' \
   'network: {ethernets: []}' \
   'network: {ethernets: {eth0: {addresses: "2001:db8::1/64"}}}' \
-  'network: {ethernets: {eth0: {addresses: [42]}}}'; do
+  'network: {ethernets: {eth0: {addresses: [42]}}}' \
+  'network: {ethernets: {eth0: {match: invalid}}}' \
+  'network: {ethernets: {eth0: {match: {macaddress: [aa:bb]}}}}' \
+  'network: {ethernets: {eth0: {set-name: 42}}}'; do
   printf '%s\n' "$bad_yaml" > "$tmp/bad-structure.yaml"
   if python3 "$tmp/helper.py" find --iface eth0 --file "$tmp/bad-structure.yaml"; then
     echo "ERROR: malformed Netplan structure was accepted: $bad_yaml" >&2
