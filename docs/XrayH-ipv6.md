@@ -41,6 +41,7 @@ bash -n XrayH-ipv6.sh
 
 - SOCKS5/HTTP/VMess 当前均未配置 TLS；认证不等于加密。公网部署必须先配置主机/云防火墙来源 IP 白名单，并在交互提示中输入 `YES` 确认风险；自动化部署需显式设置 `INBOUND_SECURITY_ACK=1`。更安全的生产方案应增加 TLS/安全传输层。
 - VMess 当前使用 TCP，脚本未配置 TLS/WS。不要把它视为默认安全的公网传输。
+- Xray Core 已将 VMess 标记为弃用；脚本仍保留它以兼容现有客户端。选择 VMess 时安装器会显示提示。新部署应优先采用具有加密传输的方案；本脚本当前不会自动配置 TLS。
 - Xray Core 对 VMess 入站默认启用私有目标地址防护，访问 loopback、RFC1918/ULA 等私有地址可能被拦截。这是防止代理被滥用访问内网的安全保护；不要为了测试或图方便在生产中全局放开私有地址。
 - `UseIPv6` 是 IPv6 优先策略，不等于严格 IPv6-only；需要禁止 IPv4 回退时选择 `ForceIPv6`。
 - 服务以 `nobody` 运行，因此入站端口限制为 1024–65535，不授予绑定特权端口的额外 capability。

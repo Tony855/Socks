@@ -81,6 +81,8 @@ grep -Fq 'mv -f "$temp" "$CONFIG_FILE"' "$script" || fail 'config replacement mu
 grep -Fq 'sendThrough:$ipv6' "$script" || fail 'egress must bind selected IPv6 source'
 grep -Fq 'sockopt:{domainStrategy:$strategy}' "$script" || fail 'egress must use the outbound targetStrategy'
 grep -Fq 'preflight_dependencies || return 1' "$script" || fail 'deployment must run dependency preflight'
+grep -Fq '当前 Xray Core 已将 VMess 标记为弃用' "$script" || fail 'VMess selection must warn about upstream deprecation'
+grep -Fq '本脚本未配置 TLS/传输加密' "$script" || fail 'VMess warning must disclose missing transport encryption'
 grep -Fq 'validate_xray_path || return 1' "$script" || fail 'deployment must validate Xray binary path'
 ! grep -Fq -- '--proxy-user' "$script" || fail 'proxy credentials must not be passed on curl command line'
 ! grep -Fq 'routing:{domainStrategy:' "$script" || fail 'routing domainStrategy must not contain outbound DNS policy'
