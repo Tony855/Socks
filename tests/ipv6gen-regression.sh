@@ -48,4 +48,26 @@ if grep -qi 'macaddress' "$tmp/export.yaml"; then
   exit 1
 fi
 
+
+# Existing export targets must never be overwritten.
+printf 'user-owned file\n' > "$tmp/protected.yaml"
+if python3 "$tmp/helper.py" export --iface eth0 --key eth0 --file "$tmp/netplan.yaml" --out "$tmp/protected.yaml" --addrs 2001:db8::5/64; then
+  echo "ERROR: export overwrote an existing file" >&2
+  exit 1
+fi
+grep -qx 'user-owned file' "$tmp/protected.yaml"
+
+# Failed writes must leave the original YAML unchanged.
+cp "$tmp/netplan.yaml" "$tmp/before-invalid.yaml"
+if python3 "$tmp/helper.py" write --file "$tmp/netplan.yaml" --key eth0 --mode append --addrs not-an-ipv6-address; then
+  echo "ERROR: invalid address was accepted" >&2
+  exit 1
+fi
+cmp -s "$tmp/netplan.yaml" "$tmp/before-invalid.yaml"
+
+# Atomic replacement preserves the original permission bits.
+chmod 640 "$tmp/netplan.yaml"
+python3 "$tmp/helper.py" write --file "$tmp/netplan.yaml" --key eth0 --mode append --addrs 2001:db8::6/64
+[[ $(stat -c '%a' "$tmp/netplan.yaml") == 640 ]]
+
 echo "ipv6gen static and helper regression tests passed"
