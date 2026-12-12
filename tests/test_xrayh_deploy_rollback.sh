@@ -17,6 +17,8 @@ cat > "$tmp/bin/systemctl" <<'MOCK'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$SYSTEMCTL_CALL_LOG"
 if [[ "$1" == daemon-reload && "${FAIL_SYSTEMCTL_DAEMON_RELOAD:-0}" == 1 ]]; then exit 1; fi
+if [[ "$1" == daemon-reload && "${FAIL_SYSTEMCTL_DAEMON_RELOAD_ROLLBACK_ONLY:-0}" == 1 ]]; then count="$(grep -c '^daemon-reload' "$SYSTEMCTL_CALL_LOG" || true)"; (( count < 2 )) || exit 1; fi
+if [[ "$1" == enable && "${FAIL_SYSTEMCTL_ENABLE_RESTORE:-0}" == 1 ]]; then count="$(grep -c '^enable' "$SYSTEMCTL_CALL_LOG" || true)"; (( count < 2 )) && exit 0; exit 1; fi
 if [[ "$1" == enable && "${FAIL_SYSTEMCTL_ENABLE:-0}" == 1 ]]; then
   count="$(grep -c '^enable' "$SYSTEMCTL_CALL_LOG" || true)"
   (( count < 2 )) && exit 1
@@ -61,6 +63,7 @@ cat > "$tmp/bin/cp" <<'MOCK_CP'
 if [[ "${1:-}" == "-a" && "${FAIL_CONFIG_CP_PARTIAL:-0}" == 1 && "${2:-}" == "${CONFIG_FILE:-}" ]]; then printf "partial-backup\n" > "${3:-}"; exit 1; fi
 if [[ "${1:-}" == "-a" && "${FAIL_CONFIG_CP:-0}" == 1 && "${2:-}" == "${CONFIG_FILE:-}" ]]; then exit 1; fi
 if [[ "${1:-}" == "-a" && "${FAIL_CONFIG_RESTORE:-0}" == 1 && "${3:-}" == "${CONFIG_FILE:-}" && "${2:-}" != "${CONFIG_FILE:-}" ]]; then exit 1; fi
+if [[ "${1:-}" == "-a" && "${FAIL_SERVICE_RESTORE:-0}" == 1 && "${3:-}" == "${SERVICE_FILE:-}" && "${2:-}" != "${SERVICE_FILE:-}" ]]; then exit 1; fi
 if [[ "${1:-}" == "-a" && "${FAIL_SERVICE_CP_PARTIAL:-0}" == 1 && "${2:-}" == "${SERVICE_FILE:-}" && "${3:-}" == *"/.service."* ]]; then printf "partial-service-backup\n" > "${3:-}"; exit 1; fi
 if [[ "${1:-}" == "-a" && "${FAIL_SERVICE_CP:-0}" == 1 && "${2:-}" == "${SERVICE_FILE:-}" && "${3:-}" == *"/.service."* ]]; then exit 1; fi
 exec /bin/cp "$@"
@@ -548,6 +551,43 @@ echo 'PASS: first-install failure removed candidate files and disabled candidate
 
 grep -Fq 'backup="$CONFIG_FILE.bak.' "$script" && grep -Fq 'H%M%S).${BASHPID}"' "$script" || { echo 'FAIL: backup path must include a timestamp and PID suffix' >&2; exit 1; }
 echo 'PASS: config backup path includes a collision-resistant suffix'
+
+# Failed rollback restoration must retain both recovery backups and report their paths.
+unset FAIL_SYSTEMCTL_ENABLE FAIL_SYSTEMCTL_DAEMON_RELOAD FAIL_SYSTEMCTL_RESTART FAIL_SYSTEMCTL_IS_ACTIVE_AFTER_FIRST
+export FAIL_XRAY_EGRESS=1 FAIL_SERVICE_RESTORE=1 FAIL_SYSTEMCTL_DAEMON_RELOAD_ROLLBACK_ONLY=1
+printf 'old-config\\n' > "$CONFIG_FILE"
+printf 'old-service\\n' > "$SERVICE_FILE"
+if write_config_and_restart > "$tmp/rollback-restore-failure.log" 2>&1; then
+  echo 'FAIL: deployment unexpectedly succeeded after rollback restoration failures' >&2
+  exit 1
+fi
+grep -Fq '恢复旧服务文件失败' "$tmp/rollback-restore-failure.log" || { echo 'FAIL: service restore failure was not reported' >&2; cat "$tmp/rollback-restore-failure.log" >&2; exit 1; }
+grep -Fq '回滚后的 systemd daemon-reload 失败' "$tmp/rollback-restore-failure.log" || { echo 'FAIL: rollback daemon-reload failure was not reported' >&2; cat "$tmp/rollback-restore-failure.log" >&2; exit 1; }
+grep -Fq '回滚不完整' "$tmp/rollback-restore-failure.log" || { echo 'FAIL: incomplete rollback was not reported' >&2; exit 1; }
+recovery_config_backup="$(sed -n 's/.*旧配置备份保留在：//p' "$tmp/rollback-restore-failure.log" | tail -n 1)"
+recovery_service_backup="$(sed -n 's/.*旧服务文件备份保留在：//p' "$tmp/rollback-restore-failure.log" | tail -n 1)"
+[[ -n "$recovery_config_backup" && -s "$recovery_config_backup" ]] || { echo 'FAIL: config recovery backup was not retained' >&2; exit 1; }
+[[ -n "$recovery_service_backup" && -s "$recovery_service_backup" ]] || { echo 'FAIL: service recovery backup was not retained' >&2; exit 1; }
+echo 'PASS: incomplete rollback reports failures and retains both recovery backups'
+unset FAIL_XRAY_EGRESS FAIL_SERVICE_RESTORE FAIL_SYSTEMCTL_DAEMON_RELOAD_ROLLBACK_ONLY
+
+# Failure to restore the old enabled state must also retain recovery backups.
+export FAIL_XRAY_EGRESS=1 FAIL_SYSTEMCTL_ENABLE_RESTORE=1
+printf 'enabled\\n' > "$MOCK_ENABLED_STATE"
+printf 'old-config\\n' > "$CONFIG_FILE"
+printf 'old-service\\n' > "$SERVICE_FILE"
+if write_config_and_restart > "$tmp/rollback-enabled-state-failure.log" 2>&1; then
+  echo 'FAIL: deployment unexpectedly succeeded after enabled-state restoration failed' >&2
+  exit 1
+fi
+grep -Fq '恢复旧服务的开机启用状态失败' "$tmp/rollback-enabled-state-failure.log" || { echo 'FAIL: enabled-state restoration failure was not reported' >&2; cat "$tmp/rollback-enabled-state-failure.log" >&2; exit 1; }
+grep -Fq '回滚不完整' "$tmp/rollback-enabled-state-failure.log" || { echo 'FAIL: enabled-state failure was treated as successful rollback' >&2; exit 1; }
+recovery_config_backup="$(sed -n 's/.*旧配置备份保留在：//p' "$tmp/rollback-enabled-state-failure.log" | tail -n 1)"
+recovery_service_backup="$(sed -n 's/.*旧服务文件备份保留在：//p' "$tmp/rollback-enabled-state-failure.log" | tail -n 1)"
+[[ -n "$recovery_config_backup" && -s "$recovery_config_backup" ]] || { echo 'FAIL: config backup was not retained after enabled-state failure' >&2; exit 1; }
+[[ -n "$recovery_service_backup" && -s "$recovery_service_backup" ]] || { echo 'FAIL: service backup was not retained after enabled-state failure' >&2; exit 1; }
+echo 'PASS: enabled-state restoration failure retains both recovery backups'
+unset FAIL_XRAY_EGRESS FAIL_SYSTEMCTL_ENABLE_RESTORE
 
 # Successful first-install path must print the exact firewall/TLS limitation.
 unset FAIL_SYSTEMCTL_ENABLE
