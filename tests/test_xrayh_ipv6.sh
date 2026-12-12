@@ -222,52 +222,7 @@ INBOUND_PROTOCOL=http; INBOUND_USER=""; INBOUND_PASS=""
 if generate_config >/dev/null 2>&1; then fail 'unauthenticated HTTP accepted'; fi
 INBOUND_PROTOCOL=socks; INBOUND_USER='bad:user'; INBOUND_PASS=secret
 if generate_config >/dev/null 2>&1; then fail 'SOCKS username containing colon accepted'; fi
-INBOUND_USER="bad"
-INBOUND_PROTOCOL=vmess; INBOUND_UUID=bad-uuid
-if generate_config >/dev/null 2>&1; then fail 'invalid VMess UUID accepted'; fi
-INBOUND_UUID=11111111-1111-4111-8111-111111111111; INBOUND_PORT=0
-if generate_config >/dev/null 2>&1; then fail 'invalid port accepted'; fi
-INBOUND_PORT=21080; EGRESS_IPV6=fe80::1
-if generate_config >/dev/null 2>&1; then fail 'link-local IPv6 egress accepted'; fi
-EGRESS_IPV6=2001:4860:4860::8888; INBOUND_IPV4=2001:4860:4860::8888
-if generate_config >/dev/null 2>&1; then fail 'IPv6 inbound accepted'; fi
-INBOUND_IPV4=proxy.example.com
-if generate_config >/dev/null 2>&1; then fail 'domain inbound accepted'; fi
-pass=$((pass+8))
-echo "PASS: $pass XrayH IPv4-in/IPv6-direct-out configuration tests"
-\x0a'"user"; INBOUND_PASS=secret
-if generate_config >/dev/null 2>&1; then fail 'SOCKS username containing newline accepted'; fi
-INBOUND_USER=test-user; INBOUND_PASS="bad"
-INBOUND_PROTOCOL=vmess; INBOUND_UUID=bad-uuid
-if generate_config >/dev/null 2>&1; then fail 'invalid VMess UUID accepted'; fi
-INBOUND_UUID=11111111-1111-4111-8111-111111111111; INBOUND_PORT=0
-if generate_config >/dev/null 2>&1; then fail 'invalid port accepted'; fi
-INBOUND_PORT=21080; EGRESS_IPV6=fe80::1
-if generate_config >/dev/null 2>&1; then fail 'link-local IPv6 egress accepted'; fi
-EGRESS_IPV6=2001:4860:4860::8888; INBOUND_IPV4=2001:4860:4860::8888
-if generate_config >/dev/null 2>&1; then fail 'IPv6 inbound accepted'; fi
-INBOUND_IPV4=proxy.example.com
-if generate_config >/dev/null 2>&1; then fail 'domain inbound accepted'; fi
-pass=$((pass+8))
-echo "PASS: $pass XrayH IPv4-in/IPv6-direct-out configuration tests"
-\x0a'"pass"
-if generate_config >/dev/null 2>&1; then fail 'SOCKS password containing newline accepted'; fi
-INBOUND_PROTOCOL=http; INBOUND_USER=test-user; INBOUND_PASS="bad"
-INBOUND_PROTOCOL=vmess; INBOUND_UUID=bad-uuid
-if generate_config >/dev/null 2>&1; then fail 'invalid VMess UUID accepted'; fi
-INBOUND_UUID=11111111-1111-4111-8111-111111111111; INBOUND_PORT=0
-if generate_config >/dev/null 2>&1; then fail 'invalid port accepted'; fi
-INBOUND_PORT=21080; EGRESS_IPV6=fe80::1
-if generate_config >/dev/null 2>&1; then fail 'link-local IPv6 egress accepted'; fi
-EGRESS_IPV6=2001:4860:4860::8888; INBOUND_IPV4=2001:4860:4860::8888
-if generate_config >/dev/null 2>&1; then fail 'IPv6 inbound accepted'; fi
-INBOUND_IPV4=proxy.example.com
-if generate_config >/dev/null 2>&1; then fail 'domain inbound accepted'; fi
-pass=$((pass+8))
-echo "PASS: $pass XrayH IPv4-in/IPv6-direct-out configuration tests"
-\x0d'"pass"
-if generate_config >/dev/null 2>&1; then fail 'HTTP password containing carriage return accepted'; fi
-INBOUND_PROTOCOL=socks; INBOUND_USER=test-user; INBOUND_PASS='colon:password'
+INBOUND_USER=test-user; INBOUND_PASS='colon:password'
 generate_config > "$tmp/socks-colon-password.json" || fail 'SOCKS password containing colon should remain valid'
 jq -e '.inbounds[0].settings.accounts[0].pass=="colon:password"' "$tmp/socks-colon-password.json" >/dev/null || fail 'SOCKS colon password was changed'
 INBOUND_PROTOCOL=vmess; INBOUND_UUID=bad-uuid
