@@ -19,7 +19,7 @@ printf '%s\n' "$*" >> "$SYSTEMCTL_CALL_LOG"
 if [[ "$1" == daemon-reload && "${FAIL_SYSTEMCTL_DAEMON_RELOAD:-0}" == 1 ]]; then exit 1; fi
 if [[ "$1" == enable && "${FAIL_SYSTEMCTL_ENABLE:-0}" == 1 ]]; then
   count="$(grep -c '^enable' "$SYSTEMCTL_CALL_LOG" || true)"
-  (( count < 1 )) && exit 1
+  (( count < 2 )) && exit 1
 fi
 if [[ "$1" == enable ]]; then printf 'enabled\n' > "$MOCK_ENABLED_STATE"; exit 0; fi
 if [[ "$1" == disable ]]; then printf 'disabled\n' > "$MOCK_ENABLED_STATE"; exit 0; fi
