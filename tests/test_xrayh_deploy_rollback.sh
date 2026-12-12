@@ -114,8 +114,8 @@ EGRESS_IPV6=2001:4860:4860::1
 
 # Log preparation failures must stop deployment before replacing existing config or unit.
 for log_case in touch chown chmod; do
-  printf '%s\\n' old-config > "$CONFIG_FILE"
-  printf '%s\\n' old-service > "$SERVICE_FILE"
+  printf '%s\n' old-config > "$CONFIG_FILE"
+  printf '%s\n' old-service > "$SERVICE_FILE"
   export "FAIL_LOG_${log_case^^}=1"
   if write_config_and_restart > "$tmp/log-$log_case.log" 2>&1; then
     echo "FAIL: deployment unexpectedly succeeded on log $log_case failure" >&2
