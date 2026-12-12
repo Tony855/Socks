@@ -155,8 +155,8 @@ done
 
 # Config and service-backup temp creation failures must be reported and leave the old deployment untouched.
 for temp_case in config service-backup; do
-  printf '%s\\n' old-config > "$CONFIG_FILE"
-  printf '%s\\n' old-service > "$SERVICE_FILE"
+  printf '%s\n' old-config > "$CONFIG_FILE"
+  printf '%s\n' old-service > "$SERVICE_FILE"
   if [[ "$temp_case" == config ]]; then
     export FAIL_CONFIG_MKTEMP=1
   else
