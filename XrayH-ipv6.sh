@@ -164,15 +164,14 @@ PY
     die "无法安全生成临时 curl 凭据配置"
     return 1
   fi
-  actual="$(curl --silent --show-error --fail --max-time "${XRAY_EGRESS_TIMEOUT:-15}" \
+  if ! actual="$(curl --silent --show-error --fail --max-time "${XRAY_EGRESS_TIMEOUT:-15}" \
     --config "$curl_config" --proxy "$proxy_url" \
-    https://api64.ipify.org 2>/dev/null)"
-  local curl_status=$?
-  rm -f "$curl_config"
-  if (( curl_status != 0 )); then
+    https://api64.ipify.org 2>/dev/null)"; then
+    rm -f "$curl_config"
     die "通过代理访问 IPv6 出口检测服务失败"
     return 1
   fi
+  rm -f "$curl_config"
   if ! python3 - "$actual" "$EGRESS_IPV6" <<'PY'
 import ipaddress,sys
 try:
@@ -190,23 +189,26 @@ PY
   log "IPv6 代理出口验证通过：$actual"
 }
 generate_config() {
- local proto="$INBOUND_PROTOCOL" listen="${INBOUND_LISTEN_IPV4:-$INBOUND_IPV4}" port="$INBOUND_PORT" strategy="${EGRESS_STRATEGY:-ForceIPv6}" mode="${IPV4_MODE:-local}"
+ local proto="$INBOUND_PROTOCOL" listen="${INBOUND_LISTEN_IPV4:-$INBOUND_IPV4}" port="$INBOUND_PORT" strategy="${EGRESS_STRATEGY:-ForceIPv6}" mode="${IPV4_MODE:-local}" udp="${SOCKS_UDP_ENABLED:-true}"
  case "$proto" in socks|http|vmess) ;; *) die "本地入站只支持 socks/http/vmess"; return 1 ;; esac
  valid_global_ipv4 "$INBOUND_IPV4" || { die "公网 IPv4 入站地址无效"; return 1; }
  valid_ipv4_bind "$listen" || { die "本地 IPv4 监听地址无效"; return 1; }
  case "$mode" in local) [[ "$listen" == "$INBOUND_IPV4" ]] || { die "本机绑定模式下监听地址必须等于公网 IPv4"; return 1; } ;; nat) ;; *) die "IPv4 模式只支持 local/nat"; return 1 ;; esac
  valid_port "$port" || { die "入站端口无效"; return 1; }
  port=$((10#$port))
+ if [[ "$proto" == socks && "$udp" != true && "$udp" != false ]]; then
+   die "SOCKS_UDP_ENABLED 只支持 true/false"; return 1
+ fi
  if [[ "$proto" != vmess && ( -z "$INBOUND_USER" || -z "$INBOUND_PASS" ) ]]; then
    die "公网 SOCKS/HTTP 入站必须设置非空用户名和密码"; return 1
  fi
  if [[ "$proto" == vmess ]] && ! valid_uuid "$INBOUND_UUID"; then die "本地 VMess UUID 无效"; return 1; fi
  valid_global_ipv6 "$EGRESS_IPV6" || { die "IPv6 出站地址无效"; return 1; }
  case "$strategy" in UseIPv6|ForceIPv6) ;; *) die "IPv6 出站策略只支持 UseIPv6 或 ForceIPv6"; return 1 ;; esac
- jq -n --arg proto "$proto" --arg listen "$listen" --arg user "$INBOUND_USER" --arg pass "$INBOUND_PASS" --arg uuid "$INBOUND_UUID" --arg ipv6 "$EGRESS_IPV6" --arg strategy "$strategy" --argjson port "$port" '
+ jq -n --arg proto "$proto" --arg listen "$listen" --arg user "$INBOUND_USER" --arg pass "$INBOUND_PASS" --arg uuid "$INBOUND_UUID" --arg ipv6 "$EGRESS_IPV6" --arg strategy "$strategy" --argjson port "$port" --argjson udp "$udp" '
    {log:{loglevel:"warning",access:"/var/log/xrayH-ipv6/access.log",error:"/var/log/xrayH-ipv6/error.log"},
     inbounds:[{listen:$listen,port:$port,protocol:$proto,tag:"ipv4-in",
-      settings:(if $proto=="socks" then {auth:"password",accounts:[{user:$user,pass:$pass}],udp:false}
+      settings:(if $proto=="socks" then {auth:"password",accounts:[{user:$user,pass:$pass}],udp:$udp}
         elif $proto=="http" then {accounts:[{user:$user,pass:$pass}]}
         else {clients:[{id:$uuid,alterId:0}]} end)}
       + (if $proto=="vmess" then {streamSettings:{network:"tcp"}} else {} end)],

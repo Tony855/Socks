@@ -99,5 +99,11 @@ jobs:
       - name: XrayH real VMess client-to-server IPv6 integration test
         shell: bash
         run: bash tests/test_xrayh_vmess_e2e.sh /tmp/xray-core XrayH-ipv6.sh
+      - name: XrayH real SOCKS5 UDP ASSOCIATE IPv6 integration test
+        shell: bash
+        run: sudo bash tests/test_xrayh_socks_udp_e2e.sh /tmp/xray-core XrayH-ipv6.sh
+      - name: XrayH real SOCKS and HTTP TCP IPv6 integration tests
+        shell: bash
+        run: sudo bash tests/test_xrayh_tcp_proxy_e2e.sh /tmp/xray-core XrayH-ipv6.sh
       - name: XrayH mocked deployment rollback integration test
         run: sudo bash tests/test_xrayh_deploy_rollback.sh "$GITHUB_WORKSPACE/XrayH-ipv6.sh"

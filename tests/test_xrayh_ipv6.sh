@@ -107,6 +107,7 @@ while (($#)); do
 done
 [[ -f "$config" ]] || exit 2
 grep -Fq 'proxy-user = "test-user:test-pass"' "$config" || exit 3
+[[ "${MOCK_CURL_FAIL:-0}" != 1 ]] || exit 22
 printf '%s\n' "${MOCK_EGRESS_IP:-2001:4860:4860::8888}"
 CURL
 chmod +x "$tmp/bin/curl"
@@ -117,8 +118,11 @@ INBOUND_PORT=21080
 INBOUND_USER=test-user
 INBOUND_PASS=test-pass
 EGRESS_IPV6=2001:4860:4860::8888
-check_xray_egress || fail 'valid IPv6 proxy egress was rejected'
+mkdir -p "$tmp/curl-tmp"
+TMPDIR="$tmp/curl-tmp" check_xray_egress || fail 'valid IPv6 proxy egress was rejected'
 if MOCK_EGRESS_IP=192.0.2.1 check_xray_egress >/dev/null 2>&1; then fail 'IPv4 proxy egress was accepted'; fi
+if MOCK_CURL_FAIL=1 TMPDIR="$tmp/curl-tmp" check_xray_egress >/dev/null 2>&1; then fail 'curl transport failure was accepted'; fi
+[[ -z "$(find "$tmp/curl-tmp" -mindepth 1 -maxdepth 1 -print -quit)" ]] || fail 'curl credentials temp file was not cleaned after failure'
 INBOUND_PASS='p@ss:/?#'
 INBOUND_LISTEN_IPV4=8.8.8.8
 pass=$((pass+2))
@@ -180,7 +184,13 @@ if [[ -n "${XRAY_BIN:-}" && -x "$XRAY_BIN" ]]; then
 else
  echo "SKIP: XRAY_BIN unavailable; real-core config validation not run"
 fi
-jq -e '.inbounds[0].settings.accounts[0]=={user:"test-user",pass:"p@ss:/?#"} and .inbounds[0].settings.udp==false' "$tmp/socks.json" >/dev/null || fail 'SOCKS auth/UDP settings'
+jq -e '.inbounds[0].settings.accounts[0]=={user:"test-user",pass:"p@ss:/?#"} and .inbounds[0].settings.udp==true' "$tmp/socks.json" >/dev/null || fail 'SOCKS auth/default UDP settings'
+INBOUND_PROTOCOL=socks
+SOCKS_UDP_ENABLED=false generate_config > "$tmp/socks-no-udp.json" || fail 'SOCKS UDP opt-out config generation'
+jq -e '.inbounds[0].settings.udp==false' "$tmp/socks-no-udp.json" >/dev/null || fail 'SOCKS UDP opt-out setting'
+SOCKS_UDP_ENABLED=invalid
+if generate_config >/dev/null 2>&1; then fail 'invalid SOCKS UDP setting accepted'; fi
+unset SOCKS_UDP_ENABLED
 INBOUND_PROTOCOL=http
 generate_config > "$tmp/http-auth.json"
 jq -e '.inbounds[0].settings.accounts[0]=={user:"test-user",pass:"p@ss:/?#"}' "$tmp/http-auth.json" >/dev/null || fail 'HTTP auth settings'
