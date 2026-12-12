@@ -25,7 +25,9 @@ Version: `1.2.0` (release candidate)
 
 ## 安装与使用
 
-需要 Linux/systemd、Bash、`jq`、`python3`、`iproute2` 和已安装的 Xray Core。以 root 执行：
+需要 Linux/systemd、Bash、`jq`、`python3`、`iproute2` 和已安装的 Xray Core。SOCKS5/HTTP 需要 `curl` 用于自动 IPv6 出口检测；VMess 跳过该检测，不要求安装 `curl`。以 root 执行：
+
+Requirements: Linux/systemd, Bash, `jq`, `python3`, `iproute2`, and Xray Core. SOCKS5/HTTP also require `curl` for the automatic IPv6 egress probe; VMess skips that probe and does not require `curl`. Run as root:
 
 ```bash
 bash -n XrayH-ipv6.sh
