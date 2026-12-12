@@ -232,4 +232,22 @@ else:
     raise AssertionError("atomic_write accepted a directory target")
 PY
 
+
+# Netplan structure must be validated strictly; scalar/list/null nodes and
+# non-list addresses must not be treated as empty configuration.
+for bad_yaml in \
+  '[]' \
+  'false' \
+  'network: []' \
+  'network: null' \
+  'network: {ethernets: []}' \
+  'network: {ethernets: {eth0: {addresses: "2001:db8::1/64"}}}' \
+  'network: {ethernets: {eth0: {addresses: [42]}}}'; do
+  printf '%s\n' "$bad_yaml" > "$tmp/bad-structure.yaml"
+  if python3 "$tmp/helper.py" find --iface eth0 --file "$tmp/bad-structure.yaml"; then
+    echo "ERROR: malformed Netplan structure was accepted: $bad_yaml" >&2
+    exit 1
+  fi
+done
+
 echo "ipv6gen static and helper regression tests passed"
