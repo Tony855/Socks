@@ -451,6 +451,7 @@ prompt_and_run() {
    read -r -p "客户端用户名（必填）: " INBOUND_USER
    read -r -s -p "客户端密码（必填）: " INBOUND_PASS; printf '\n'
  elif [[ "$INBOUND_PROTOCOL" == vmess ]]; then
+   log "警告：当前 Xray Core 已将 VMess 标记为弃用；此协议仅为兼容保留，且本脚本未配置 TLS/传输加密。新部署请优先选择具备加密传输的方案。"
    read -r -p "客户端 VMess UUID（留空随机生成）: " INBOUND_UUID
    [[ -n "$INBOUND_UUID" ]] || INBOUND_UUID="$(cat /proc/sys/kernel/random/uuid)"
  fi
