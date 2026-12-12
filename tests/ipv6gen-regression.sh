@@ -250,4 +250,24 @@ for bad_yaml in \
   fi
 done
 
+
+# Live address inventory parsing must fail closed on malformed ip output.
+python3 - "$tmp/helper.py" <<'PY'
+import ast, ipaddress, sys
+tree = ast.parse(open(sys.argv[1]).read())
+node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "parse_live_addresses")
+ns = {"ipaddress": ipaddress}
+exec(compile(ast.Module(body=[node], type_ignores=[]), "<parse_live_addresses>", "exec"), ns)
+parse = ns["parse_live_addresses"]
+assert parse("2: eth0 inet6 2001:db8::1/64 scope global") == {ipaddress.IPv6Address("2001:db8::1")}
+assert parse("") == set()
+for malformed in ("2: eth0 inet6", "2: eth0 inet6 not-an-address/64 scope global"):
+    try:
+        parse(malformed)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(f"malformed ip output was ignored: {malformed!r}")
+PY
+
 echo "ipv6gen static and helper regression tests passed"
