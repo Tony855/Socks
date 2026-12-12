@@ -54,9 +54,30 @@ trap 'rm -f "$TMPPY"' EXIT
 cat > "$TMPPY" <<'PY'
 import argparse, glob, ipaddress, os, secrets, subprocess, sys, yaml
 
+class UniqueKeyLoader(yaml.SafeLoader):
+    """Reject duplicate mapping keys instead of silently keeping the last value."""
+
+def _construct_unique_mapping(loader, node, deep=False):
+    mapping = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        try:
+            duplicate = key in mapping
+        except TypeError as exc:
+            raise ValueError("YAML mapping key must be hashable") from exc
+        if duplicate:
+            raise ValueError(f"YAML 中存在重复键：{key!r}")
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+UniqueKeyLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+    _construct_unique_mapping,
+)
+
 def load(path):
     with open(path) as f:
-        return yaml.safe_load(f) or {}
+        return yaml.load(f, Loader=UniqueKeyLoader) or {}
 
 def available_count(net, used):
     # RFC 6164 permits both addresses in a /127 point-to-point subnet.
