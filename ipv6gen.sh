@@ -77,7 +77,32 @@ UniqueKeyLoader.add_constructor(
 
 def load(path):
     with open(path) as f:
-        return yaml.load(f, Loader=UniqueKeyLoader) or {}
+        doc = yaml.load(f, Loader=UniqueKeyLoader)
+    if not isinstance(doc, dict):
+        raise ValueError("YAML 根节点必须是映射")
+    network = doc.get("network")
+    if not isinstance(network, dict):
+        raise ValueError("network 节点必须存在且为映射")
+    for section in ("ethernets", "bridges", "bonds", "vlans", "tunnels", "wifis"):
+        devices = network.get(section, {})
+        if not isinstance(devices, dict):
+            raise ValueError(f"{section} 节点必须是映射")
+        for name, cfg in devices.items():
+            if not isinstance(cfg, dict):
+                raise ValueError(f"{section}.{name} 配置必须是映射")
+            if "addresses" not in cfg:
+                continue
+            addresses = cfg["addresses"]
+            if not isinstance(addresses, list):
+                raise ValueError(f"{section}.{name}.addresses 必须是列表")
+            for value in addresses:
+                if not isinstance(value, str):
+                    raise ValueError(f"{section}.{name}.addresses 包含非字符串地址：{value!r}")
+                try:
+                    ipaddress.ip_interface(value)
+                except ValueError as exc:
+                    raise ValueError(f"{section}.{name}.addresses 包含无效地址 {value!r}") from exc
+    return doc
 
 def available_count(net, used):
     # RFC 6164 permits both addresses in a /127 point-to-point subnet.
