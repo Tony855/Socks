@@ -55,6 +55,19 @@ XRAY_BIN="$xray_bin_override"
 preflight_dependencies || fail 'required host dependencies unavailable in CI'
 pass=$((pass+9))
 
+# VMess skips the curl-based proxy egress probe, so curl is not a VMess dependency.
+# Simulate curl being absent while keeping the other host commands available.
+command() {
+  if [[ "${1:-}" == -v && "${2:-}" == curl ]]; then return 1; fi
+  builtin command "$@"
+}
+INBOUND_PROTOCOL=vmess
+preflight_dependencies || fail 'VMess preflight must not require curl'
+INBOUND_PROTOCOL=socks
+if preflight_dependencies >/dev/null 2>&1; then fail 'SOCKS preflight accepted missing curl'; fi
+unset -f command
+pass=$((pass+2))
+
 INBOUND_PROTOCOL=socks
 INBOUND_IPV4=8.8.8.8
 INBOUND_PORT=21080

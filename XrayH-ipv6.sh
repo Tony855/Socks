@@ -87,9 +87,12 @@ is_local_ipv6() {
 }
 preflight_dependencies() {
  local dependency
- for dependency in jq ip python3 systemctl id install mktemp cp mv chown chmod touch date curl awk cut grep cat rm; do
+ for dependency in jq ip python3 systemctl id install mktemp cp mv chown chmod touch date awk cut grep cat rm; do
    command -v "$dependency" >/dev/null 2>&1 || { die "缺少必要依赖：$dependency"; return 1; }
  done
+ if [[ "${INBOUND_PROTOCOL:-socks}" != vmess ]]; then
+   command -v curl >/dev/null 2>&1 || { die "缺少 curl，无法执行 SOCKS/HTTP IPv6 代理出口验证"; return 1; }
+ fi
  id -u nobody >/dev/null 2>&1 || { die "系统缺少 nobody 用户，拒绝创建低权限服务"; return 1; }
 }
 validate_xray_path() {
