@@ -11,6 +11,16 @@ bash "$SCRIPT" -h >/dev/null
 awk '/^cat > "\$TMPPY" <<'\''PY'\''$/ { inside=1; next } inside && /^PY$/ { exit } inside { print }' "$SCRIPT" > "$tmp/helper.py"
 python3 -m py_compile "$tmp/helper.py"
 
+# verify() must read the address from the fourth field of ip -o output.
+sed -n '/^verify() {/,/^}/p' "$SCRIPT" > "$tmp/verify.sh"
+cat >> "$tmp/verify.sh" <<'SH'
+ip() { printf '%s\n' '2: eth0 inet6 2001:db8::1/64 scope global'; }
+sleep() { :; }
+IFACE=eth0
+verify '2001:db8::1/64'
+SH
+bash "$tmp/verify.sh" >/dev/null
+
 cat > "$tmp/netplan.yaml" <<'YAML'
 network:
   version: 2
