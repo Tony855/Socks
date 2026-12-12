@@ -38,6 +38,8 @@ MOCK_MV
 chmod +x "$tmp/bin/mv"
 cat > "$tmp/bin/mktemp" <<'MOCK_MKTEMP'
 #!/usr/bin/env bash
+if [[ "${FAIL_CONFIG_MKTEMP:-0}" == 1 && "${1:-}" == "${CONFIG_DIR:-}/.config.XXXXXX.json" ]]; then exit 1; fi
+if [[ "${FAIL_SERVICE_BACKUP_MKTEMP:-0}" == 1 && "${1:-}" == "${CONFIG_DIR:-}/.service.XXXXXX" ]]; then exit 1; fi
 if [[ "${FAIL_SERVICE_MKTEMP:-0}" == 1 && "${1:-}" == "${SERVICE_FILE:-}.XXXXXX" ]]; then exit 1; fi
 exec /usr/bin/mktemp "$@"
 MOCK_MKTEMP
@@ -149,6 +151,28 @@ for log_case in touch chown chmod; do
   grep -Fq '日志' "$tmp/log-$log_case.log" || { echo "FAIL: log $log_case failure was not reported" >&2; cat "$tmp/log-$log_case.log" >&2; exit 1; }
   unset "FAIL_LOG_${log_case^^}"
   echo "PASS: log $log_case failure stopped deployment before config replacement"
+done
+
+# Config and service-backup temp creation failures must be reported and leave the old deployment untouched.
+for temp_case in config service-backup; do
+  printf '%s\\n' old-config > "$CONFIG_FILE"
+  printf '%s\\n' old-service > "$SERVICE_FILE"
+  if [[ "$temp_case" == config ]]; then
+    export FAIL_CONFIG_MKTEMP=1
+  else
+    export FAIL_SERVICE_BACKUP_MKTEMP=1
+  fi
+  if write_config_and_restart > "$tmp/temp-$temp_case.log" 2>&1; then
+    echo "FAIL: deployment unexpectedly succeeded when $temp_case temp creation failed" >&2
+    exit 1
+  fi
+  grep -Fxq 'old-config' "$CONFIG_FILE" || { echo "FAIL: $temp_case temp failure changed old config" >&2; exit 1; }
+  grep -Fxq 'old-service' "$SERVICE_FILE" || { echo "FAIL: $temp_case temp failure changed old service" >&2; exit 1; }
+  grep -Fq '临时' "$tmp/temp-$temp_case.log" || { echo "FAIL: $temp_case temp failure was not reported" >&2; cat "$tmp/temp-$temp_case.log" >&2; exit 1; }
+  ! compgen -G "$CONFIG_DIR/.config.*.json" >/dev/null || { echo "FAIL: $temp_case temp failure left candidate config" >&2; exit 1; }
+  ! compgen -G "$CONFIG_DIR/.service.*" >/dev/null || { echo "FAIL: $temp_case temp failure left service backup temp" >&2; exit 1; }
+  unset FAIL_CONFIG_MKTEMP FAIL_SERVICE_BACKUP_MKTEMP
+  echo "PASS: $temp_case temp creation failure preserved existing deployment"
 done
 
 # Config temp permission failures must leave the old deployment untouched and clean candidate files.
