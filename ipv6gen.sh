@@ -143,10 +143,24 @@ def cmd_find(a):
         return
     sys.exit(f"在 netplan 配置中未找到网卡 {a.iface}")
 
+def parse_live_addresses(output):
+    used = set()
+    for line_number, line in enumerate(output.splitlines(), 1):
+        fields = line.split()
+        if not fields:
+            continue
+        if len(fields) < 4:
+            raise ValueError(f"ip 地址清单第 {line_number} 行格式异常：{line!r}")
+        try:
+            used.add(ipaddress.ip_interface(fields[3]).ip)
+        except ValueError as exc:
+            raise ValueError(f"ip 地址清单第 {line_number} 行包含无效地址：{fields[3]!r}") from exc
+    return used
+
 def live_used(iface):
     out = subprocess.run(["ip", "-6", "-o", "addr", "show", "dev", iface],
                          capture_output=True, text=True, check=True).stdout
-    return {ipaddress.ip_interface(l.split()[3]).ip for l in out.splitlines()}
+    return parse_live_addresses(out)
 
 def cmd_check_overwrite(a):
     target_dir = os.path.dirname(os.path.abspath(a.file))
@@ -175,11 +189,7 @@ def cmd_gen(a):
     net = ipaddress.IPv6Network(f"{a.cur.split('/')[0]}/{a.plen}", strict=False)
     used = set(live_used(a.iface))
     out = subprocess.run(["ip", "-6", "-o", "addr", "show"], capture_output=True, text=True, check=True)
-    for line in out.stdout.splitlines():
-        fields = line.split()
-        if len(fields) >= 4:
-            try: used.add(ipaddress.ip_interface(fields[3]).ip)
-            except ValueError: pass
+    used.update(parse_live_addresses(out.stdout))
     netplan_files = sorted(set(glob.glob("/etc/netplan/*.yaml") + glob.glob("/etc/netplan/*.yml")))
     for path in netplan_files:
         try:
