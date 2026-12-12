@@ -49,8 +49,6 @@ EOF
 }
 
 # ---------- 内嵌 Python 辅助脚本 ----------
-command -v python3 >/dev/null 2>&1 || { echo "缺少 Python 3，请先安装 python3" >&2; exit 1; }
-command -v ip >/dev/null 2>&1 || { echo "缺少 ip 命令，请安装 iproute2" >&2; exit 1; }
 TMPPY=$(mktemp /tmp/ipv6gen.XXXXXX.py)
 trap 'rm -f "$TMPPY"' EXIT
 cat > "$TMPPY" <<'PY'
@@ -549,6 +547,8 @@ while getopts "m:p:n:ri:f:o:yhNt:" opt; do
   esac
 done
 
+command -v python3 >/dev/null 2>&1 || { echo "缺少 Python 3，请先安装 python3" >&2; exit 1; }
+command -v ip >/dev/null 2>&1 || { echo "缺少 ip 命令，请安装 iproute2" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || { echo "请用 root 运行" >&2; exit 1; }
 validate
 
