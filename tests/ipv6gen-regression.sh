@@ -329,4 +329,37 @@ for doc in ({"network": {}}, {"network": {"ethernets": {"eth0": []}}}):
 assert ns["ethernet_entry"]({"network": {"ethernets": {"eth0": {}}}}, "eth0", "test.yaml") == {}
 PY
 
+
+# Identical YAML keys do not imply identical interfaces across fragments.
+cat > "$tmp/target-profile.yaml" <<'YAML'
+network:
+  version: 2
+  ethernets:
+    profile0:
+      match:
+        macaddress: aa:bb:cc:dd:ee:ff
+      set-name: eth0
+YAML
+cat > "$tmp/unrelated-profile.yaml" <<'YAML'
+network:
+  version: 2
+  ethernets:
+    profile0:
+      set-name: eth9
+YAML
+python3 - "$tmp/helper.py" "$tmp/target-profile.yaml" "$tmp/unrelated-profile.yaml" <<'PY'
+import argparse, ast, os, sys, yaml
+tree = ast.parse(open(sys.argv[1]).read())
+node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "cmd_check_overwrite")
+class FakeGlob:
+    @staticmethod
+    def glob(pattern):
+        if pattern.startswith("/etc/netplan/"): return []
+        if pattern.endswith("/*.yaml"): return sys.argv[2:4]
+        return []
+ns = {"os": os, "glob": FakeGlob, "load": lambda p: yaml.safe_load(open(p)), "ValueError": ValueError}
+exec(compile(ast.Module(body=[node], type_ignores=[]), "<cmd_check_overwrite>", "exec"), ns)
+ns["cmd_check_overwrite"](argparse.Namespace(file=sys.argv[2], key="profile0", iface="eth0", mac="aa:bb:cc:dd:ee:ff"))
+PY
+
 echo "ipv6gen static and helper regression tests passed"
