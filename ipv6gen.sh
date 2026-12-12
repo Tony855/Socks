@@ -166,20 +166,31 @@ def cmd_check_overwrite(a):
     target_dir = os.path.dirname(os.path.abspath(a.file))
     files = sorted(set(glob.glob("/etc/netplan/*.yaml") + glob.glob("/etc/netplan/*.yml") +
                         glob.glob(os.path.join(target_dir, "*.yaml")) + glob.glob(os.path.join(target_dir, "*.yml")) + [a.file]))
+    target_real = os.path.realpath(a.file)
+    sections = ("ethernets", "bridges", "bonds", "vlans", "tunnels", "wifis")
     for path in files:
         doc = load(path)
-        if not isinstance(doc, dict): raise ValueError(f"Netplan YAML 根节点格式错误：{path}")
-        network = doc.get("network") or {}
-        if not isinstance(network, dict): raise ValueError(f"Netplan network 节点格式错误：{path}")
-        eths = network.get("ethernets") or {}
-        if not isinstance(eths, dict): raise ValueError(f"Netplan ethernets 节点格式错误：{path}")
-        for key, cfg in eths.items():
-            cfg = cfg or {}
-            mac = ((cfg.get("match") or {}).get("macaddress") or "").lower()
-            name = cfg.get("set-name") or key
-            same_interface = key == a.key or name == a.iface or (a.mac and mac == a.mac.lower())
-            if same_interface and os.path.realpath(path) != os.path.realpath(a.file):
-                raise ValueError(f"网卡 {a.iface} 同时定义在多个 Netplan 文件中（发现 {path}）；为避免只覆盖部分配置，已拒绝 overwrite")
+        network = doc["network"]
+        for section in sections:
+            devices = network.get(section, {})
+            for key, cfg in devices.items():
+                match = cfg.get("match", {})
+                if not isinstance(match, dict):
+                    raise ValueError(f"{path}: {section}.{key}.match 必须是映射")
+                mac_value = match.get("macaddress", "")
+                if mac_value is not None and not isinstance(mac_value, str):
+                    raise ValueError(f"{path}: {section}.{key}.match.macaddress 必须是字符串")
+                set_name = cfg.get("set-name")
+                if set_name is not None and not isinstance(set_name, str):
+                    raise ValueError(f"{path}: {section}.{key}.set-name 必须是字符串")
+                mac = (mac_value or "").lower()
+                name = set_name or key
+                same_interface = key == a.key or name == a.iface or (a.mac and mac == a.mac.lower())
+                if same_interface and os.path.realpath(path) != target_real:
+                    raise ValueError(
+                        f"网卡 {a.iface} 同时定义在多个 Netplan 文件或设备类型中（发现 {path} 的 {section}.{key}）；"
+                        "为避免只覆盖部分配置，已拒绝 overwrite"
+                    )
 
 def cmd_gen(a):
     if not 1 <= a.plen <= 127:
