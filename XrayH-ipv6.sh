@@ -305,6 +305,10 @@ write_config_and_restart() {
    fi
    had_service=1
  fi
+ local had_enabled=0
+ if (( had_service )) && systemctl is-enabled --quiet xrayH-ipv6.service; then
+   had_enabled=1
+ fi
  if ! service_temp="$(mktemp "${SERVICE_FILE}.XXXXXX")"; then
    rm -f "$temp"
    [[ -n "$service_backup" ]] && rm -f "$service_backup"
@@ -415,6 +419,17 @@ UNIT
      rollback_failed=1
    fi
    if (( had_service )); then
+     if (( had_enabled )); then
+       if ! systemctl enable xrayH-ipv6.service; then
+         log "警告：恢复旧服务的开机启用状态失败"
+         rollback_failed=1
+       fi
+     else
+       if ! systemctl disable xrayH-ipv6.service >/dev/null 2>&1; then
+         log "警告：恢复旧服务的禁用状态失败"
+         rollback_failed=1
+       fi
+     fi
      if ! systemctl restart xrayH-ipv6.service || ! systemctl is-active --quiet xrayH-ipv6.service; then
        log "警告：旧服务恢复启动或 active 状态验证失败，请检查 journalctl -u xrayH-ipv6.service"
        rollback_failed=1
