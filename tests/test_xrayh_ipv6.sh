@@ -222,7 +222,7 @@ INBOUND_PROTOCOL=http; INBOUND_USER=""; INBOUND_PASS=""
 if generate_config >/dev/null 2>&1; then fail 'unauthenticated HTTP accepted'; fi
 INBOUND_PROTOCOL=socks; INBOUND_USER='bad:user'; INBOUND_PASS=secret
 if generate_config >/dev/null 2>&1; then fail 'SOCKS username containing colon accepted'; fi
-INBOUND_USER=
+INBOUND_USER="bad"
 INBOUND_PROTOCOL=vmess; INBOUND_UUID=bad-uuid
 if generate_config >/dev/null 2>&1; then fail 'invalid VMess UUID accepted'; fi
 INBOUND_UUID=11111111-1111-4111-8111-111111111111; INBOUND_PORT=0
@@ -235,9 +235,9 @@ INBOUND_IPV4=proxy.example.com
 if generate_config >/dev/null 2>&1; then fail 'domain inbound accepted'; fi
 pass=$((pass+8))
 echo "PASS: $pass XrayH IPv4-in/IPv6-direct-out configuration tests"
-bad\nuser'; INBOUND_PASS=secret
+\x0a'"user"; INBOUND_PASS=secret
 if generate_config >/dev/null 2>&1; then fail 'SOCKS username containing newline accepted'; fi
-INBOUND_USER=test-user; INBOUND_PASS=
+INBOUND_USER=test-user; INBOUND_PASS="bad"
 INBOUND_PROTOCOL=vmess; INBOUND_UUID=bad-uuid
 if generate_config >/dev/null 2>&1; then fail 'invalid VMess UUID accepted'; fi
 INBOUND_UUID=11111111-1111-4111-8111-111111111111; INBOUND_PORT=0
@@ -250,9 +250,9 @@ INBOUND_IPV4=proxy.example.com
 if generate_config >/dev/null 2>&1; then fail 'domain inbound accepted'; fi
 pass=$((pass+8))
 echo "PASS: $pass XrayH IPv4-in/IPv6-direct-out configuration tests"
-bad\npass'
+\x0a'"pass"
 if generate_config >/dev/null 2>&1; then fail 'SOCKS password containing newline accepted'; fi
-INBOUND_PROTOCOL=http; INBOUND_USER=test-user; INBOUND_PASS=
+INBOUND_PROTOCOL=http; INBOUND_USER=test-user; INBOUND_PASS="bad"
 INBOUND_PROTOCOL=vmess; INBOUND_UUID=bad-uuid
 if generate_config >/dev/null 2>&1; then fail 'invalid VMess UUID accepted'; fi
 INBOUND_UUID=11111111-1111-4111-8111-111111111111; INBOUND_PORT=0
@@ -265,7 +265,7 @@ INBOUND_IPV4=proxy.example.com
 if generate_config >/dev/null 2>&1; then fail 'domain inbound accepted'; fi
 pass=$((pass+8))
 echo "PASS: $pass XrayH IPv4-in/IPv6-direct-out configuration tests"
-bad\rpass'
+\x0d'"pass"
 if generate_config >/dev/null 2>&1; then fail 'HTTP password containing carriage return accepted'; fi
 INBOUND_PROTOCOL=socks; INBOUND_USER=test-user; INBOUND_PASS='colon:password'
 generate_config > "$tmp/socks-colon-password.json" || fail 'SOCKS password containing colon should remain valid'
