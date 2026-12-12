@@ -82,11 +82,11 @@ def cmd_find(a):
             for key, cfg in eths.items():
                 if not isinstance(cfg, dict):
                     raise ValueError(f"网卡条目 {key} 必须是映射")
-            m = ((cfg.get("match") or {}).get("macaddress") or "").lower()
-            if key == a.iface or cfg.get("set-name") == a.iface or (a.mac and m == a.mac.lower()):
-                print(path)
-                print(key)
-                return
+                m = ((cfg.get("match") or {}).get("macaddress") or "").lower()
+                if key == a.iface or cfg.get("set-name") == a.iface or (a.mac and m == a.mac.lower()):
+                    print(path)
+                    print(key)
+                    return
     sys.exit(f"在 netplan 配置中未找到网卡 {a.iface}")
 
 def live_used(iface):
