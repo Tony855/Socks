@@ -18,8 +18,8 @@ cat > "$tmp/bin/systemctl" <<'MOCK'
 printf '%s\n' "$*" >> "$SYSTEMCTL_CALL_LOG"
 if [[ "$1" == daemon-reload && "${FAIL_SYSTEMCTL_DAEMON_RELOAD:-0}" == 1 ]]; then exit 1; fi
 if [[ "$1" == enable && "${FAIL_SYSTEMCTL_ENABLE:-0}" == 1 ]]; then exit 1; fi
-if [[ "$1" == enable ]]; then printf 'enabled\\n' > "$MOCK_ENABLED_STATE"; exit 0; fi
-if [[ "$1" == disable ]]; then printf 'disabled\\n' > "$MOCK_ENABLED_STATE"; exit 0; fi
+if [[ "$1" == enable ]]; then printf 'enabled\n' > "$MOCK_ENABLED_STATE"; exit 0; fi
+if [[ "$1" == disable ]]; then printf 'disabled\n' > "$MOCK_ENABLED_STATE"; exit 0; fi
 if [[ "$1" == is-enabled ]]; then grep -Fxq enabled "$MOCK_ENABLED_STATE"; exit $?; fi
 if [[ "$1" == restart && "${FAIL_SYSTEMCTL_RESTART:-0}" == 1 ]]; then exit 1; fi
 if [[ "$1" == restart && "${FAIL_SYSTEMCTL_RESTART_FIRST_ONLY:-0}" == 1 ]]; then
@@ -103,7 +103,7 @@ export SERVICE_FILE CONFIG_FILE LOG_DIR CONFIG_DIR
 export PATH="$tmp/bin:$PATH"
 export SYSTEMCTL_CALL_LOG="$tmp/systemctl.log"
 export MOCK_ENABLED_STATE="$tmp/systemd-enabled-state"
-printf 'enabled\\n' > "$MOCK_ENABLED_STATE"
+printf 'enabled\n' > "$MOCK_ENABLED_STATE"
 : > "$SYSTEMCTL_CALL_LOG"
 
 # Public plaintext ingress requires an explicit operator security acknowledgment.
@@ -448,7 +448,7 @@ unset FAIL_XRAY_EGRESS FAIL_SYSTEMCTL_IS_ACTIVE_AFTER_FIRST
 
 # A failed upgrade must restore the previous systemd enabled/disabled state.
 unset FAIL_SYSTEMCTL_ENABLE FAIL_SYSTEMCTL_DAEMON_RELOAD FAIL_SYSTEMCTL_RESTART FAIL_XRAY_LISTENER FAIL_XRAY_EGRESS
-printf 'disabled\\n' > "$MOCK_ENABLED_STATE"
+printf 'disabled\n' > "$MOCK_ENABLED_STATE"
 export FAIL_SYSTEMCTL_RESTART_FIRST_ONLY=1
 printf 'old-config\\n' > "$CONFIG_FILE"
 printf 'old-service\\n' > "$SERVICE_FILE"
