@@ -76,7 +76,14 @@ if [[ "${FAIL_LOG_CHMOD:-0}" == 1 ]]; then case "$*" in *access.log*|*error.log*
 exec /bin/chmod "$@"
 MOCK_CHMOD
 chmod +x "$tmp/bin/chmod"
-export SERVICE_FILE CONFIG_FILE
+cat > "$tmp/bin/install" <<'MOCK_INSTALL'
+#!/usr/bin/env bash
+if [[ "${FAIL_INSTALL_CONFIG_DIR:-0}" == 1 && "${!#}" == "$CONFIG_DIR" ]]; then exit 1; fi
+if [[ "${FAIL_INSTALL_LOG_DIR:-0}" == 1 && "${!#}" == "$LOG_DIR" ]]; then exit 1; fi
+exec /usr/bin/install "$@"
+MOCK_INSTALL
+chmod +x "$tmp/bin/install"
+export SERVICE_FILE CONFIG_FILE LOG_DIR CONFIG_DIR
 export PATH="$tmp/bin:$PATH"
 export SYSTEMCTL_CALL_LOG="$tmp/systemctl.log"
 : > "$SYSTEMCTL_CALL_LOG"
@@ -111,6 +118,22 @@ INBOUND_USER=test
 INBOUND_PASS=test
 INBOUND_UUID=11111111-1111-4111-8111-111111111111
 EGRESS_IPV6=2001:4860:4860::1
+
+# Directory creation failures must stop deployment before changing existing files.
+for dir_case in config log; do
+  printf '%s\n' old-config > "$CONFIG_FILE"
+  printf '%s\n' old-service > "$SERVICE_FILE"
+  export "FAIL_INSTALL_${dir_case^^}_DIR=1"
+  if write_config_and_restart > "$tmp/install-$dir_case-dir.log" 2>&1; then
+    echo "FAIL: deployment unexpectedly succeeded when $dir_case directory creation failed" >&2
+    exit 1
+  fi
+  grep -Fxq 'old-config' "$CONFIG_FILE" || { echo "FAIL: $dir_case directory failure changed old config" >&2; exit 1; }
+  grep -Fxq 'old-service' "$SERVICE_FILE" || { echo "FAIL: $dir_case directory failure changed old service" >&2; exit 1; }
+  grep -Fq '创建' "$tmp/install-$dir_case-dir.log" || { echo "FAIL: $dir_case directory failure was not reported" >&2; cat "$tmp/install-$dir_case-dir.log" >&2; exit 1; }
+  unset "FAIL_INSTALL_${dir_case^^}_DIR"
+  echo "PASS: $dir_case directory creation failure preserved existing deployment"
+done
 
 # Log preparation failures must stop deployment before replacing existing config or unit.
 for log_case in touch chown chmod; do
