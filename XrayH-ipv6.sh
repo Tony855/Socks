@@ -305,9 +305,18 @@ write_config_and_restart() {
    fi
    had_service=1
  fi
- local had_enabled=0
- if (( had_service )) && systemctl is-enabled --quiet xrayH-ipv6.service; then
-   had_enabled=1
+ local had_enabled=0 enabled_status=0
+ if (( had_service )); then
+   if systemctl is-enabled --quiet xrayH-ipv6.service; then
+     had_enabled=1
+   else
+     enabled_status=$?
+     if (( enabled_status != 1 )); then
+       rm -f "$temp" "$service_backup" "$backup"
+       die "读取旧服务开机启用状态失败（systemctl is-enabled，退出码 $enabled_status）；现有配置未改动"
+       return 1
+     fi
+   fi
  fi
  if ! service_temp="$(mktemp "${SERVICE_FILE}.XXXXXX")"; then
    rm -f "$temp"
