@@ -23,6 +23,7 @@ if [[ "$1" == enable && "${FAIL_SYSTEMCTL_ENABLE:-0}" == 1 ]]; then
 fi
 if [[ "$1" == enable ]]; then printf 'enabled\n' > "$MOCK_ENABLED_STATE"; exit 0; fi
 if [[ "$1" == disable ]]; then printf 'disabled\n' > "$MOCK_ENABLED_STATE"; exit 0; fi
+if [[ "$1" == is-enabled && "${FAIL_SYSTEMCTL_IS_ENABLED:-0}" == 1 ]]; then exit 2; fi
 if [[ "$1" == is-enabled ]]; then grep -Fxq enabled "$MOCK_ENABLED_STATE"; exit $?; fi
 if [[ "$1" == restart && "${FAIL_SYSTEMCTL_RESTART:-0}" == 1 ]]; then exit 1; fi
 if [[ "$1" == restart && "${FAIL_SYSTEMCTL_RESTART_FIRST_ONLY:-0}" == 1 ]]; then
@@ -466,6 +467,28 @@ grep -Fxq 'old-service' "$SERVICE_FILE" || { echo 'FAIL: disabled-state rollback
 grep -Fxq 'disable xrayH-ipv6.service' "$SYSTEMCTL_CALL_LOG" || { echo 'FAIL: rollback did not restore the disabled state' >&2; exit 1; }
 echo 'PASS: failed upgrade preserved the previously disabled systemd state'
 unset FAIL_SYSTEMCTL_RESTART_FIRST_ONLY
+
+# An is-enabled query error must stop before replacing either existing file.
+unset FAIL_SYSTEMCTL_RESTART_FIRST_ONLY FAIL_SYSTEMCTL_ENABLE FAIL_SYSTEMCTL_DAEMON_RELOAD FAIL_SYSTEMCTL_RESTART
+printf 'enabled\\n' > "$MOCK_ENABLED_STATE"
+export FAIL_SYSTEMCTL_IS_ENABLED=1
+printf 'old-config\\n' > "$CONFIG_FILE"
+printf 'old-service\\n' > "$SERVICE_FILE"
+: > "$SYSTEMCTL_CALL_LOG"
+if write_config_and_restart > "$tmp/is-enabled-query-failure.log" 2>&1; then
+  echo 'FAIL: deployment unexpectedly continued after systemctl is-enabled failed' >&2
+  exit 1
+fi
+grep -Fxq 'old-config' "$CONFIG_FILE" || { echo 'FAIL: is-enabled query failure changed the old config' >&2; exit 1; }
+grep -Fxq 'old-service' "$SERVICE_FILE" || { echo 'FAIL: is-enabled query failure changed the old service file' >&2; exit 1; }
+grep -Fq '读取旧服务开机启用状态失败' "$tmp/is-enabled-query-failure.log" || { echo 'FAIL: is-enabled query failure was not reported clearly' >&2; cat "$tmp/is-enabled-query-failure.log" >&2; exit 1; }
+if grep -Eq '^(daemon-reload|enable|restart) ' "$SYSTEMCTL_CALL_LOG"; then
+  echo 'FAIL: deployment mutated systemd after is-enabled query failure' >&2
+  cat "$SYSTEMCTL_CALL_LOG" >&2
+  exit 1
+fi
+echo 'PASS: is-enabled query error stopped deployment before replacing files or mutating systemd'
+unset FAIL_SYSTEMCTL_IS_ENABLED
 
 # First-install failure must remove candidate files because no previous deployment exists.
 unset FAIL_SYSTEMCTL_RESTART
