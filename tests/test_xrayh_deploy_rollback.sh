@@ -78,6 +78,12 @@ if [[ "${FAIL_LOG_CHMOD:-0}" == 1 ]]; then case "$*" in *access.log*|*error.log*
 exec /bin/chmod "$@"
 MOCK_CHMOD
 chmod +x "$tmp/bin/chmod"
+cat > "$tmp/bin/cat" <<'MOCK_CAT'
+#!/usr/bin/env bash
+if [[ "${FAIL_SERVICE_CAT:-0}" == 1 ]]; then exit 1; fi
+exec /bin/cat "$@"
+MOCK_CAT
+chmod +x "$tmp/bin/cat"
 cat > "$tmp/bin/install" <<'MOCK_INSTALL'
 #!/usr/bin/env bash
 if [[ "${FAIL_INSTALL_CONFIG_DIR:-0}" == 1 && "${!#}" == "$CONFIG_DIR" ]]; then exit 1; fi
@@ -174,6 +180,28 @@ for temp_case in config service-backup; do
   unset FAIL_CONFIG_MKTEMP FAIL_SERVICE_BACKUP_MKTEMP
   echo "PASS: $temp_case temp creation failure preserved existing deployment"
 done
+
+# A failed write of the staged systemd unit must preserve the old deployment and clean staged files.
+export FAIL_SERVICE_CAT=1
+printf '%s\n' old-config > "$CONFIG_FILE"
+printf '%s\n' old-service > "$SERVICE_FILE"
+if write_config_and_restart > "$tmp/service-unit-write-failure.log" 2>&1; then
+  echo 'FAIL: deployment unexpectedly succeeded when writing the service unit failed' >&2
+  exit 1
+fi
+grep -Fxq 'old-config' "$CONFIG_FILE" || { echo 'FAIL: service unit write failure changed old config' >&2; exit 1; }
+grep -Fxq 'old-service' "$SERVICE_FILE" || { echo 'FAIL: service unit write failure changed old service unit' >&2; exit 1; }
+if find "$CONFIG_DIR" -maxdepth 1 \( -name '.service.*' -o -name '.config.*.json' -o -name 'config.json.bak.*' \) -print -quit | grep -q .; then
+  echo 'FAIL: service unit write failure left staged config or backups' >&2
+  exit 1
+fi
+if find "$(dirname "$SERVICE_FILE")" -maxdepth 1 -name 'xrayH-ipv6.service.*' -print -quit | grep -q .; then
+  echo 'FAIL: service unit write failure left staged unit' >&2
+  exit 1
+fi
+grep -Fq '写入临时 systemd 服务文件失败' "$tmp/service-unit-write-failure.log" || { echo 'FAIL: service unit write failure was not reported' >&2; cat "$tmp/service-unit-write-failure.log" >&2; exit 1; }
+echo 'PASS: service unit write failure preserved old deployment and cleaned staged files'
+unset FAIL_SERVICE_CAT
 
 # Config temp permission failures must leave the old deployment untouched and clean candidate files.
 for perm_case in chown chmod; do
