@@ -185,6 +185,7 @@ else
  echo "SKIP: XRAY_BIN unavailable; real-core config validation not run"
 fi
 jq -e '.inbounds[0].settings.accounts[0]=={user:"test-user",pass:"p@ss:/?#"} and .inbounds[0].settings.udp==true' "$tmp/socks.json" >/dev/null || fail 'SOCKS auth/default UDP settings'
+INBOUND_PROTOCOL=socks
 SOCKS_UDP_ENABLED=false generate_config > "$tmp/socks-no-udp.json" || fail 'SOCKS UDP opt-out config generation'
 jq -e '.inbounds[0].settings.udp==false' "$tmp/socks-no-udp.json" >/dev/null || fail 'SOCKS UDP opt-out setting'
 SOCKS_UDP_ENABLED=invalid
