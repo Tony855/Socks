@@ -302,4 +302,28 @@ except ValueError:
 else:
     raise AssertionError("overwrite ignored a duplicate bridge device definition")
 PY
+
+# Missing or malformed target Ethernet entries must produce a controlled failure.
+for bad_key in missing; do
+  if python3 "$tmp/helper.py" write --file "$tmp/netplan.yaml" --key "$bad_key" --mode append --addrs 2001:db8::8/64 2>/dev/null; then
+    echo "ERROR: write accepted a missing Ethernet entry" >&2
+    exit 1
+  fi
+done
+python3 - "$tmp/helper.py" <<'PY'
+import argparse, ast, sys
+tree = ast.parse(open(sys.argv[1]).read())
+node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "ethernet_entry")
+ns = {}
+exec(compile(ast.Module(body=[node], type_ignores=[]), "<ethernet_entry>", "exec"), ns)
+for doc in ({"network": {}}, {"network": {"ethernets": {"eth0": []}}}):
+    try:
+        ns["ethernet_entry"](doc, "eth0", "test.yaml")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("invalid target Ethernet entry was accepted")
+assert ns["ethernet_entry"]({"network": {"ethernets": {"eth0": {}}}}, "eth0", "test.yaml") == {}
+PY
+
 echo "ipv6gen static and helper regression tests passed"
