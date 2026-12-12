@@ -84,22 +84,64 @@ def live_used(iface):
     return {ipaddress.ip_interface(l.split()[3]).ip for l in out.splitlines()}
 
 def cmd_gen(a):
+    if not 1 <= a.plen <= 124:
+        raise ValueError("前缀长度必须在 1..124 之间")
+    if not 1 <= a.count <= 4096:
+        raise ValueError("生成数量必须在 1..4096 之间")
     net = ipaddress.IPv6Network(f"{a.cur.split('/')[0]}/{a.plen}", strict=False)
-    host_bits = 128 - a.plen
+    used = set(live_used(a.iface))
+    out = subprocess.run(["ip", "-6", "-o", "addr", "show"], capture_output=True, text=True, check=True)
+    for line in out.stdout.splitlines():
+        fields = line.split()
+        if len(fields) >= 4:
+            try: used.add(ipaddress.ip_interface(fields[3]).ip)
+            except ValueError: pass
+    for path in sorted(glob.glob("/etc/netplan/*.yaml")):
+        try:
+            doc = load(path)
+            for cfg in ((doc.get("network") or {}).get("ethernets") or {}).values():
+                for value in (cfg or {}).get("addresses") or []:
+                    try: used.add(ipaddress.ip_interface(value).ip)
+                    except ValueError: pass
+        except Exception:
+            if os.path.realpath(path) == os.path.realpath(a.file): raise
     eth = load(a.file)["network"]["ethernets"][a.key]
-    used = live_used(a.iface)
-    used |= {ipaddress.ip_interface(x).ip for x in (eth.get("addresses") or [])}
-    new = []
-    while len(new) < a.count:
-        host = secrets.randbits(host_bits)
-        if host == 0:          # 跳过全 0 主机位（子网路由器任播地址）
-            continue
+    for value in (eth.get("addresses") or []):
+        try: used.add(ipaddress.ip_interface(value).ip)
+        except ValueError: pass
+    available = net.num_addresses - 1 - sum(1 for x in used if x in net)
+    if a.count > available:
+        raise ValueError(f"前缀 {net} 剩余可用地址不足，最多约 {max(0, available)} 个")
+    new, attempts = [], 0
+    max_attempts = max(1000, a.count * 100)
+    while len(new) < a.count and attempts < max_attempts:
+        attempts += 1
+        host = secrets.randbits(128 - a.plen)
+        if host == 0: continue
         addr = net.network_address + host
-        if addr in used:
-            continue
+        if addr in used: continue
         used.add(addr)
         new.append(f"{addr}/{a.plen}")
+    if len(new) != a.count:
+        raise ValueError(f"地址空间不足或冲突过多，仅生成 {len(new)}/{a.count} 个")
     print("\n".join(new))
+
+def atomic_write(path, content):
+    import tempfile
+    st = os.stat(path)
+    fd, tmp = tempfile.mkstemp(prefix=".ipv6gen.", suffix=".tmp", dir=os.path.dirname(os.path.abspath(path)))
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(content); f.flush(); os.fsync(f.fileno())
+        os.chmod(tmp, st.st_mode & 0o7777)
+        try: os.chown(tmp, st.st_uid, st.st_gid)
+        except PermissionError: pass
+        os.replace(tmp, path)
+        dfd = os.open(os.path.dirname(os.path.abspath(path)), os.O_DIRECTORY)
+        try: os.fsync(dfd)
+        finally: os.close(dfd)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
 
 def cmd_write(a):
     doc = load(a.file)
@@ -107,24 +149,32 @@ def cmd_write(a):
     addrs = list(eth.get("addresses") or [])
     if a.mode == "overwrite":
         addrs = [x for x in addrs if ipaddress.ip_interface(x).version == 4]
-    eth["addresses"] = addrs + a.addrs
-    with open(a.file, "w") as f:       # 原地写入，保留文件权限
-        f.write(dump(doc))
+    merged, seen = [], set()
+    for value in addrs + a.addrs:
+        parsed = ipaddress.ip_interface(value)
+        if value in a.addrs and parsed.version != 6: raise ValueError(f"不是 IPv6 地址：{value}")
+        if str(parsed) not in seen: seen.add(str(parsed)); merged.append(str(parsed))
+    eth["addresses"] = merged
+    content = dump(doc)
+    yaml.safe_load(content)
+    atomic_write(a.file, content)
 
 def cmd_export(a):
-    eth = load(a.file)["network"]["ethernets"].get(a.key) or {}
-    mac = a.mac or (eth.get("match") or {}).get("macaddress")
-    entry = {}
-    if mac:
-        entry["match"] = {"macaddress": mac}
-        entry["set-name"] = a.iface
-    entry["addresses"] = a.addrs
-    doc = {"network": {"version": 2, "ethernets": {a.key: entry}}}
-    header = ("# 由 IPv6 工具导出的独立配置（未应用）。\n"
-              "# 仅包含新地址；不要与主配置同时放在 /etc/netplan 下，否则地址会重复。\n")
-    with open(a.out, "w") as f:
-        f.write(header + dump(doc))
-    os.chmod(a.out, 0o600)
+    # 不绑定源机器 MAC，避免复制到另一台机器后网卡无法匹配。
+    entry = {"addresses": [str(ipaddress.ip_interface(x)) for x in a.addrs]}
+    doc = {"network": {"version": 2, "ethernets": {a.iface: entry}}}
+    header = ("# IPv6 地址配置片段（未应用）。\n"
+              "# 请确认目标机器网卡名称，并检查与现有 Netplan 配置的合并结果。\n")
+    import tempfile
+    out_dir = os.path.dirname(os.path.abspath(a.out))
+    os.makedirs(out_dir, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".ipv6gen.", dir=out_dir)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(header + dump(doc)); f.flush(); os.fsync(f.fileno())
+        os.chmod(tmp, 0o600); os.replace(tmp, a.out)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
 
 def main():
     p = argparse.ArgumentParser()
@@ -206,8 +256,11 @@ validate() {
   if ! [[ $PREFIX_LEN =~ ^[0-9]+$ ]] || (( PREFIX_LEN < 1 || PREFIX_LEN > 127 )); then
     echo "前缀长度无效，已恢复为 64" >&2; PREFIX_LEN=64
   fi
-  if ! [[ $COUNT =~ ^[0-9]+$ ]] || (( COUNT < 1 )); then
-    echo "数量无效，已恢复为 1" >&2; COUNT=1
+  if ! [[ $COUNT =~ ^[0-9]+$ ]] || (( COUNT < 1 || COUNT > 4096 )); then
+    echo "数量无效（允许 1..4096），已恢复为 1" >&2; COUNT=1
+  fi
+  if ! python3 -c 'import ipaddress,sys; ipaddress.IPv6Address(sys.argv[1])' "$TARGET" >/dev/null 2>&1; then
+    echo "检测目标不是有效 IPv6，已恢复默认值" >&2; TARGET="2606:4700:4700::1111"
   fi
 }
 
@@ -256,7 +309,7 @@ check_one() {
   local src=${1%/*}
   if ping -6 -c 2 -W 2 -I "$src" "$TARGET" >/dev/null 2>&1; then
     echo "OK $src"
-  elif curl -6 -s -o /dev/null --max-time 5 --interface "$src" "http://[$TARGET]/" 2>/dev/null; then
+  elif curl -6 --fail --silent --show-error -o /dev/null --max-time 5 --interface "$src" "http://[$TARGET]/" 2>/dev/null; then
     echo "OK $src"
   else
     echo "FAIL $src"
@@ -323,13 +376,18 @@ apply_config() {
     echo "netplan 校验失败，已恢复备份" >&2
     return 1
   fi
-  netplan apply
+  if ! netplan apply; then
+    echo "netplan apply 失败；配置备份位于 $bak。请检查网络状态并按需手动恢复。" >&2
+    return 1
+  fi
   echo "netplan 已应用"
-
-  if (( RESTART_NIC )); then restart_nic; fi
-  verify "$new"
+  if (( RESTART_NIC )); then
+    echo "警告：重启网卡可能中断远程 SSH。" >&2
+    restart_nic || return 1
+  fi
+  verify "$new" || { echo "地址未全部生效，停止后续检测。" >&2; return 1; }
   if (( CHECK_NET )); then
-    check_connectivity "$new"
+    check_connectivity "$new" || { echo "部分 IPv6 地址无法连通。" >&2; return 1; }
   fi
 }
 
