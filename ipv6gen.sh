@@ -206,6 +206,26 @@ def cmd_write(a):
     eth["addresses"] = addrs + a.addrs
     atomic_dump(a.file, dump(doc))
 
+def cmd_dns(a):
+    doc = load(a.file)
+    try:
+        eth = doc["network"]["ethernets"][a.key]
+    except (KeyError, TypeError):
+        raise SystemExit(f"netplan 配置中不存在网卡条目: {a.key}")
+    nameservers = eth.setdefault("nameservers", {})
+    if not isinstance(nameservers, dict):
+        raise SystemExit("nameservers 配置格式无效，拒绝修改")
+    current = list(nameservers.get("addresses") or [])
+    kept = []
+    for value in current:
+        try:
+            if ipaddress.ip_address(str(value)).version == 4:
+                kept.append(value)
+        except ValueError:
+            raise SystemExit(f"nameservers 中存在无效 DNS 地址: {value!r}")
+    nameservers["addresses"] = kept + a.dns
+    atomic_dump(a.file, dump(doc))
+
 def cmd_export(a):
     eth = load(a.file)["network"]["ethernets"].get(a.key) or {}
     mac = a.mac or (eth.get("match") or {}).get("macaddress")
@@ -243,6 +263,10 @@ def main():
     w.add_argument("--mode", choices=["append", "overwrite"], required=True)
     w.add_argument("--addrs", nargs="+", required=True)
 
+    d = sub.add_parser("dns")
+    d.add_argument("--file", required=True)
+    d.add_argument("--key", required=True)
+    d.add_argument("--dns", nargs="*", default=[])
     e = sub.add_parser("export")
     e.add_argument("--iface", required=True)
     e.add_argument("--key", required=True)
@@ -252,7 +276,7 @@ def main():
     e.add_argument("--addrs", nargs="+", required=True)
 
     a = p.parse_args()
-    {"find": cmd_find, "gen": cmd_gen, "write": cmd_write, "export": cmd_export}[a.cmd](a)
+    {"find": cmd_find, "gen": cmd_gen, "write": cmd_write, "dns": cmd_dns, "export": cmd_export}[a.cmd](a)
 
 main()
 PY
