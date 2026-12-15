@@ -345,6 +345,10 @@ write_config_and_restart() {
    *) die "IPV4_MODE 只支持 local/nat"; return 1 ;;
  esac
  load_egress_ipv6s || return 1
+ local discovered_ipv6
+ for discovered_ipv6 in "${EGRESS_IPV6_LIST[@]}"; do
+   is_local_ipv6 "$discovered_ipv6" || { die "指定的 IPv6 未配置在本机网卡：$discovered_ipv6"; return 1; }
+ done
  local total batches i count first last config_file unit_file unit_name group
  total="${#EGRESS_IPV6_LIST[@]}"
  validate_batch_port_range "$total" || return 1
