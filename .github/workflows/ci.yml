@@ -2,7 +2,7 @@ name: Script CI
 
 on:
   push:
-    branches: [main, 'fix/**', 'refactor/**']
+    branches: [main, 'fix/**', 'refactor/**', 'feat/**', 'test/**']
   pull_request:
     branches: [main]
   workflow_dispatch:
