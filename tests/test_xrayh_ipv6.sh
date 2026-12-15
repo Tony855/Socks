@@ -8,7 +8,7 @@ command -v jq >/dev/null
 source "$script"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 if [[ -n "$xray_bin_override" ]]; then XRAY_BIN="$xray_bin_override"; fi
-[[ "$(bash "$script" --version)" == "1.2.0" ]] || fail 'XrayH version mismatch'
+[[ "$(bash "$script" --version)" == "1.3.0" ]] || fail 'XrayH version mismatch'
 pass=0
 # Exercise the real listener probe against a temporary loopback TCP server.
 grep -Fq 'check_xray_listener() {' "$script" || fail 'listener health-check function missing'
@@ -76,8 +76,9 @@ INBOUND_PASS='p@ss:/?#'
 INBOUND_UUID=11111111-1111-4111-8111-111111111111
 EGRESS_IPV6=2001:4860:4860::8888
 
-grep -Fq 'if ! "$XRAY_BIN" run -test -config "$temp"; then' "$script" || fail 'must validate config before replacement'
-grep -Fq 'mv -f "$temp" "$CONFIG_FILE"' "$script" || fail 'config replacement must be atomic'
+grep -Fq 'if ! "$XRAY_BIN" run -test -config "$tmp_config"; then' "$script" || fail 'every staged batch config must be validated before installation'
+grep -Fq 'staged_configs+=("$tmp_config|$config_file")' "$script" || fail 'all batch configs must be staged before activation'
+grep -Fq 'mv -f "$src" "$dst"' "$script" || fail 'staged batch config installation must use atomic rename'
 grep -Fq 'sendThrough:$ipv6' "$script" || fail 'egress must bind selected IPv6 source'
 grep -Fq 'sockopt:{domainStrategy:$strategy}' "$script" || fail 'egress must use the outbound targetStrategy'
 grep -Fq 'preflight_dependencies || return 1' "$script" || fail 'deployment must run dependency preflight'
@@ -92,9 +93,9 @@ pass=$((pass+5))
 
 # Deployment safety invariants: validate before replacement, preserve prior files,
 # run as an unprivileged account, and keep the writable surface limited to logs.
-grep -Fq 'cp -a "$CONFIG_FILE" "$backup"' "$script" || fail 'existing config must be backed up before replacement'
-grep -Fq 'cp -a "$backup" "$CONFIG_FILE"' "$script" || fail 'failed service start must restore old config'
-grep -Fq 'cp -a "$service_backup" "$SERVICE_FILE"' "$script" || fail 'failed service start must restore old service unit'
+grep -Fq 'local -a staged_configs=() staged_units=()' "$script" || fail 'batch deployment must stage every config and unit'
+grep -Fq 'systemctl is-active --quiet "$unit_name"' "$script" || fail 'each batch service must be checked independently'
+grep -Fq 'systemctl is-active --quiet xrayH-ipv6.service' "$script" || fail 'legacy singleton must be detected before batch activation'
 grep -Fq 'User=nobody' "$script" || fail 'service must not run as root'
 grep -Fq 'NoNewPrivileges=true' "$script" || fail 'service must disable privilege escalation'
 grep -Fq 'ProtectSystem=full' "$script" || fail 'service filesystem protection missing'
@@ -103,13 +104,11 @@ grep -Fq 'ReadWritePaths=$LOG_DIR' "$script" || fail 'service writable paths mus
 ! grep -Eq 'rm[[:space:]]+-rf[[:space:]]+/(var/lib/docker|var/lib/containers|etc|usr|var/log)' "$script" || fail 'dangerous broad cleanup detected'
 pass=$((pass+9))
 
-# Every systemd deployment step must be checked and use the shared rollback path.
-grep -Fq 'if ! systemctl daemon-reload; then' "$script" || fail 'daemon-reload failure must trigger rollback'
-grep -Fq 'if ! systemctl enable xrayH-ipv6.service; then' "$script" || fail 'enable failure must trigger rollback'
-grep -Fq 'rollback_deployment "systemctl daemon-reload"' "$script" || fail 'daemon-reload rollback call missing'
-grep -Fq 'rollback_deployment "systemctl enable"' "$script" || fail 'enable rollback call missing'
-grep -Fq 'rollback_deployment "服务重启或运行状态检查"' "$script" || fail 'restart failure rollback call missing'
-grep -Fq 'cp -a "$service_backup" "$SERVICE_FILE"' "$script" || fail 'rollback must restore previous service unit'
+# Every batch systemd activation and stale-service cleanup step must be checked.
+grep -Fq 'systemctl daemon-reload || { abort_batch_deployment "systemd daemon-reload 失败"' "$script" || fail 'daemon-reload failure must be surfaced'
+grep -Fq 'systemctl enable "$unit_name" || { abort_batch_deployment "启用服务失败：$unit_name"' "$script" || fail 'each batch enable failure must be surfaced'
+grep -Fq 'systemctl restart "$unit_name" || { abort_batch_deployment "启动服务失败：$unit_name"' "$script" || fail 'each batch restart failure must be surfaced'
+grep -Fq 'check_batch_egress ||' "$script" || fail 'deployment must verify every batch egress'
 pass=$((pass+6))
 
 # Exercise the proxy egress verifier with a deterministic curl stub (no external network).
