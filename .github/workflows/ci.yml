@@ -91,6 +91,9 @@ jobs:
       - name: XrayH client config regeneration and export tests
         shell: bash
         run: sudo bash tests/test_xrayh_client_config_manager.sh scripts/XrayH-ipv6-batch.sh
+      - name: XrayH IPv6 multi-process batch regression tests
+        shell: bash
+        run: bash tests/test_xrayh_ipv6_batch_multi_process.sh XrayH-ipv6.sh
       - name: XrayH IPv6 and multi-protocol tests
         shell: bash
         run: |
