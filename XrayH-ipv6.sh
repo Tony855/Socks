@@ -2,7 +2,7 @@
 # XrayH: public IPv4 inbound, direct IPv6 egress. Independent of legacy scripts.
 # Version: 1.2.0
 set -Eeuo pipefail
-SCRIPT_VERSION="1.2.0"
+SCRIPT_VERSION="1.3.0"
 CONFIG_DIR="/etc/xrayH-ipv6"
 CONFIG_FILE="$CONFIG_DIR/config.json"
 SERVICE_FILE="/etc/systemd/system/xrayH-ipv6.service"
@@ -212,6 +212,64 @@ PY
     return 1
   fi
   log "IPv6 代理出口验证通过：$actual"
+}
+discover_public_ipv6s() {
+  ip -o -6 addr show scope global 2>/dev/null | while read -r line; do
+    local addr flags
+    addr="$(awk '{print $4}' <<<"$line" | cut -d/ -f1)"
+    flags=" $line "
+    [[ "$flags" == *" temporary "* || "$flags" == *" tentative "* || "$flags" == *" dadfailed "* || "$flags" == *" deprecated "* ]] && continue
+    valid_global_ipv6 "$addr" && printf '%s\n' "$addr"
+  done | awk '!seen[$0]++'
+}
+load_egress_ipv6s() {
+  local raw addr
+  EGRESS_IPV6_LIST=()
+  if [[ -n "${EGRESS_IPV6S:-}" ]]; then
+    raw="${EGRESS_IPV6S//,/ }"
+    for addr in $raw; do valid_global_ipv6 "$addr" || { die "EGRESS_IPV6S 包含无效公网 IPv6：$addr"; return 1; }; EGRESS_IPV6_LIST+=("$addr"); done
+  else
+    mapfile -t EGRESS_IPV6_LIST < <(discover_public_ipv6s)
+  fi
+  ((${#EGRESS_IPV6_LIST[@]} > 0)) || { die "未发现有效公网 IPv6"; return 1; }
+  local -A seen=()
+  for addr in "${EGRESS_IPV6_LIST[@]}"; do
+    [[ -z "${seen[$addr]+x}" ]] || { die "IPv6 列表存在重复地址：$addr"; return 1; }
+    seen[$addr]=1
+  done
+}
+validate_batch_port_range() {
+  local total="$1" last
+  valid_port "$INBOUND_PORT" || { die "起始端口无效"; return 1; }
+  last=$(( 10#$INBOUND_PORT + total - 1 ))
+  (( last <= 65535 )) || { die "批量代理端口范围超过 65535"; return 1; }
+}
+generate_batch_config() {
+  local batch_index="$1" output="$2" start count
+  start="$(batch_start_port "$batch_index")"
+  count="$(batch_size "${#EGRESS_IPV6_LIST[@]}" "$batch_index")"
+  python3 - "$output" "$start" "$count" "$INBOUND_LISTEN_IPV4" "$INBOUND_PROTOCOL" "$INBOUND_USER" "$INBOUND_PASS" "$INBOUND_UUID" "$EGRESS_STRATEGY" "$SOCKS_UDP_ENABLED" "${EGRESS_IPV6_LIST[@]:$((batch_index * IP_PER_PROCESS)):count}" <<'PY'
+import json,sys
+path,start,count,listen,proto,user,password,uuid,strategy,udp,*ipv6=sys.argv[1:]
+start,count=int(start),int(count)
+if len(ipv6)!=count: raise SystemExit('IPv6 batch size mismatch')
+if proto not in ('socks','http','vmess'): raise SystemExit('unsupported inbound protocol')
+if strategy not in ('UseIPv6','ForceIPv6'): raise SystemExit('unsupported IPv6 strategy')
+if proto=='socks' and udp not in ('true','false'): raise SystemExit('SOCKS_UDP_ENABLED must be true/false')
+inbounds=[]; outbounds=[]; rules=[]
+for index,address in enumerate(ipv6):
+    port=start+index; itag=f'ipv4-in-{port}'; otag=f'ipv6-out-{port}'
+    if proto=='socks': settings={'auth':'password','accounts':[{'user':user,'pass':password}],'udp':udp=='true'}
+    elif proto=='http': settings={'accounts':[{'user':user,'pass':password}]}
+    else: settings={'clients':[{'id':uuid,'alterId':0}]}
+    inbound={'listen':listen,'port':port,'protocol':proto,'tag':itag,'settings':settings}
+    if proto=='vmess': inbound['streamSettings']={'network':'tcp'}
+    inbounds.append(inbound)
+    outbounds.append({'protocol':'freedom','tag':otag,'sendThrough':address,'streamSettings':{'sockopt':{'domainStrategy':strategy}}})
+    rules.append({'type':'field','inboundTag':[itag],'outboundTag':otag})
+config={'log':{'loglevel':'warning','access':'/var/log/xrayH-ipv6/access.log','error':'/var/log/xrayH-ipv6/error.log'},'inbounds':inbounds,'outbounds':outbounds,'routing':{'rules':rules}}
+with open(path,'w',encoding='utf-8') as f: json.dump(config,f,ensure_ascii=False,indent=2); f.write('\n')
+PY
 }
 generate_config() {
  local proto="$INBOUND_PROTOCOL" listen="${INBOUND_LISTEN_IPV4:-$INBOUND_IPV4}" port="$INBOUND_PORT" strategy="${EGRESS_STRATEGY:-ForceIPv6}" mode="${IPV4_MODE:-local}" udp="${SOCKS_UDP_ENABLED:-true}"
@@ -553,6 +611,22 @@ main() {
        declare -p "$required" >/dev/null 2>&1 || { die "--generate-test 缺少环境变量：$required"; return 1; }
      done
      generate_config ;;
+   --generate-batch-test)
+     local tmp index batches
+     for required in INBOUND_PROTOCOL INBOUND_LISTEN_IPV4 INBOUND_PORT INBOUND_USER INBOUND_PASS INBOUND_UUID; do
+       declare -p "$required" >/dev/null 2>&1 || { die "--generate-batch-test 缺少环境变量：$required"; return 1; }
+     done
+     EGRESS_STRATEGY="${EGRESS_STRATEGY:-ForceIPv6}"; SOCKS_UDP_ENABLED="${SOCKS_UDP_ENABLED:-true}"
+     load_egress_ipv6s || return 1
+     validate_batch_port_range "${#EGRESS_IPV6_LIST[@]}" || return 1
+     batches="$(batch_count "${#EGRESS_IPV6_LIST[@]}")"
+     for ((index=0; index<batches; index++)); do
+       tmp="$(mktemp)" || return 1
+       generate_batch_config "$index" "$tmp" || { rm -f "$tmp"; return 1; }
+       printf '=== batch %s ===\n' "$((index+1))"
+       cat "$tmp"; rm -f "$tmp"
+     done
+     ;;
    --help|-h) echo "用法：$0 [--version|--generate-test|--help]；公网 IPv4 入站，Xray 直接经本机 IPv6 出站" ;;
    *) die "未知参数：$1"; return 1 ;;
  esac
