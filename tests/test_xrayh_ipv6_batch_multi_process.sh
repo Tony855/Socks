@@ -26,7 +26,7 @@ if validate_batch_port_range 2 >/dev/null 2>&1; then fail 'port range overflow a
 INBOUND_PORT=21080
 pass=$((pass+10))
 EGRESS_IPV6_LIST=(2606:4700:4700::1111 2606:4700:4700::1001 2001:4860:4860::8888)
-INBOUND_LISTEN_IPV4=192.0.2.10
+INBOUND_LISTEN_IPV4=10.0.0.2
 INBOUND_PROTOCOL=socks
 INBOUND_USER=test-user
 INBOUND_PASS='test:pass'
