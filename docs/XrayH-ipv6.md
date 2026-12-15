@@ -1,6 +1,6 @@
 # XrayH-ipv6.sh
 
-Version: `1.2.0` (release candidate)
+Version: `1.3.0`
 
 独立中继脚本：**客户端通过本机公网 IPv4 入站，Xray Core 直接通过本机公网 IPv6 出站访问目标网站**。不连接上游代理，不修改 `Xraysocks-DFauth.sh`、`XrayL.sh` 或仓库现有 `VERSION`。
 
@@ -19,7 +19,10 @@ Version: `1.2.0` (release candidate)
 - 本地 IPv4 入站：SOCKS5、HTTP、VMess（VMess 使用 TCP）。
 - IPv4 入站支持本机公网地址直接绑定（`local`）和公网 IPv4 经上游 NAT 映射到本机地址（`nat`）；NAT 模式需要用户自行配置端口转发和云防火墙。
 - 出站：Xray freedom 直连，源地址为指定的本机全局 IPv6；通过 `streamSettings.sockopt.domainStrategy` 选择 `UseIPv6` 或 `ForceIPv6`。
-- 独立配置、systemd 服务和日志路径：`/etc/xrayH-ipv6/config.json`、`xrayH-ipv6.service`、`/var/log/xrayH-ipv6/`。
+- 自动发现本机网卡上的全局公网 IPv6 地址；过滤 temporary、tentative、deprecated、dadfailed 和重复地址。可通过 `EGRESS_IPV6S` 手动指定地址（逗号或空格分隔），每个地址必须真实配置在本机网卡上。
+- 多进程批量部署：每个 Xray 进程最多负责 `IP_PER_PROCESS` 个 IPv6，默认 50；进程数为 `ceil(IPv6 数量 / IP_PER_PROCESS)`。例如 120 个 IPv6、每进程 50 个，会创建 3 个独立 Xray 进程。
+- 每批拥有独立配置和 systemd 服务：`/etc/xrayH-ipv6/batch-N.json`、`xrayH-ipv6-batch-N.service`；所有批次共用日志目录 `/var/log/xrayH-ipv6/`。端口按 IPv6 顺序连续分配，从 `INBOUND_PORT` 开始。
+- 新配置先全部生成并通过 Xray `run -test`，再逐批启动和检查；失败时恢复部署前的批次配置、服务文件及 active/enabled 状态。只有新批次健康后才清理多余旧批次。
 - 写入前运行官方 Xray Core 的 `run -test`；原子替换配置并在服务、监听或 IPv6 代理出口验证失败时回滚。
 - SOCKS5/HTTP 部署后通过本地代理访问 `api64.ipify.org`，核对实际出口 IPv6 与配置的源地址；VMess 因需客户端协议栈，自动跳过此项并提示人工验证。
 
@@ -33,7 +36,20 @@ Requirements: Linux/systemd, Bash, `jq`, `python3`, `iproute2`, and Xray Core. S
 bash -n XrayH-ipv6.sh
 ./XrayH-ipv6.sh --help
 ./XrayH-ipv6.sh
+
+# Optional: override the default maximum IPv6 addresses per Xray process.
+IP_PER_PROCESS=100 ./XrayH-ipv6.sh
+
+# Optional: manually provide the local public IPv6 addresses to use.
+EGRESS_IPV6S="2606:4700:4700::1111,2606:4700:4700::1001" ./XrayH-ipv6.sh
+
+# Preview generated batch JSON without installing systemd services.
+INBOUND_PROTOCOL=socks INBOUND_LISTEN_IPV4=10.0.0.2 INBOUND_PORT=21080 \
+INBOUND_USER=test INBOUND_PASS=change-me INBOUND_UUID=11111111-1111-4111-8111-111111111111 \
+EGRESS_IPV6S="2606:4700:4700::1111,2606:4700:4700::1001" ./XrayH-ipv6.sh --generate-batch-test
 ```
+
+默认会扫描本机所有有效公网 IPv6，无需逐个手工配置。默认 `IP_PER_PROCESS=50`，可直接修改脚本顶部变量，或在运行前通过环境变量覆盖（例如 `IP_PER_PROCESS=100 ./XrayH-ipv6.sh`）。如需手动指定 IPv6，使用 `EGRESS_IPV6S`，多个地址用逗号或空格分隔；示例地址仅用于说明格式，实际必须替换为已绑定在本机网卡上的全局公网 IPv6。批次端口从 `INBOUND_PORT` 开始按地址连续分配，端口范围必须完整落在 1024–65535。
 
 交互时填写本机公网 IPv4 入站地址、IPv6 出站源地址、入站协议/端口和客户端认证。本机绑定模式要求公网 IPv4 配置在本机网卡；NAT 模式则填写公网映射地址和本机实际监听地址。NAT 模式不会自动修改上游路由器或云 NAT 规则，必须提前配置端口转发。请在主机和云防火墙仅开放需要的 IPv4 入站端口。
 
@@ -104,7 +120,7 @@ xray run -config client.json
 curl --fail --show-error --proxy socks5h://127.0.0.1:10808 https://api64.ipify.org
 ```
 
-返回值必须是服务端配置的 `EGRESS_IPV6`，且必须是 IPv6 地址。若返回其他地址、连接失败或认证失败，VMess 端到端验证不通过。再检查 IPv4-only 目标在 `ForceIPv6` 下不能经此代理成功：
+返回值必须是端口 `21080` 对应的第一条 `EGRESS_IPV6S` 地址，且必须是 IPv6 地址。若返回其他地址、连接失败或认证失败，VMess 端到端验证不通过。再检查 IPv4-only 目标在 `ForceIPv6` 下不能经此代理成功：
 
 ```bash
 curl --fail --max-time 10 --proxy socks5h://127.0.0.1:10808 https://ipv4.icanhazip.com
