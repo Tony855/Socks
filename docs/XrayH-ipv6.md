@@ -134,6 +134,24 @@ curl --fail --max-time 10 --proxy socks5h://127.0.0.1:10808 https://ipv4.icanhaz
 
 CI 使用真实 Xray Core 客户端与服务端进行 VMess 握手。测试在 loopback 网卡配置两个不同的全局 IPv6 地址：服务端通过 `sendThrough` 绑定源地址 `2606:4700:4700::1111`，并访问仅监听目标地址 `2606:4700:4700::2222` 的 HTTP 服务。这样同时覆盖 VMess 协议、认证、IPv6 源地址绑定和 IPv6-only 出站；但仍不等同于真实公网 IPv6 路由、NAT 或云防火墙验证，生产公网测试仍需按上面的步骤执行。
 
+## 多进程批次生产验收 / Multi-process production acceptance
+
+核心安装脚本部署完成后，可使用独立的只读验收工具检查每个批次。它会核对批次配置与 systemd 单元是否一一对应、服务是否 active/enabled、Xray 配置是否通过 `run -test`、端口是否监听、每个 `sendThrough` IPv6 是否仍绑定本机网卡，以及 SOCKS/HTTP 代理的实际公网出口是否与配置一致。
+
+快速检查（跳过外部网络探测）：
+
+```bash
+sudo python3 scripts/xrayh-ipv6-production-acceptance.py --quick
+```
+
+完整检查（默认；逐个验证 SOCKS/HTTP 入站的公网 IPv6 出口）：
+
+```bash
+sudo python3 scripts/xrayh-ipv6-production-acceptance.py --network
+```
+
+可通过 `--config-dir`、`--unit-dir`、`--xray-bin` 指定非默认路径。VMess 不会由该工具伪造客户端探测；它会验证服务、配置和监听，并明确提示仍需真实 VMess 客户端端到端验收。该工具只读，不会重启/启用/停止服务，不会修改配置或防火墙，也不会输出代理密码。
+
 ## CI
 
 ```bash
