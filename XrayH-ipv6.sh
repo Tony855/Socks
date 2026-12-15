@@ -439,9 +439,9 @@ write_config_and_restart() {
  for old_unit in "$SYSTEMD_UNIT_DIR"/${SERVICE_PREFIX}*.service; do
    unit_name="${old_unit##*/}"
    cp -a "$old_unit" "$backup_dir/units/" || { rm -rf "$backup_dir"; die "备份旧批次服务文件失败"; return 1; }
-   printf '%s\\n' "$unit_name" >> "$backup_dir/old-units"
-   systemctl is-active --quiet "$unit_name" && printf '%s\\n' "$unit_name" >> "$backup_dir/old-active" || true
-   systemctl is-enabled --quiet "$unit_name" && printf '%s\\n' "$unit_name" >> "$backup_dir/old-enabled" || true
+   printf '%s\n' "$unit_name" >> "$backup_dir/old-units"
+   systemctl is-active --quiet "$unit_name" && printf '%s\n' "$unit_name" >> "$backup_dir/old-active" || true
+   systemctl is-enabled --quiet "$unit_name" && printf '%s\n' "$unit_name" >> "$backup_dir/old-enabled" || true
  done
  for old_unit in "$CONFIG_DIR"/batch-*.json; do cp -a "$old_unit" "$backup_dir/configs/" || { rm -rf "$backup_dir"; die "备份旧批次配置失败"; return 1; }; done
  if [[ -f "$SERVICE_FILE" ]]; then legacy_service_exists=1; cp -a "$SERVICE_FILE" "$backup_dir/legacy-service" || { rm -rf "$backup_dir"; die "备份旧单实例服务文件失败"; return 1; }; fi
@@ -449,10 +449,10 @@ write_config_and_restart() {
  if systemctl is-active --quiet xrayH-ipv6.service; then legacy_active=1; fi
  if systemctl is-enabled --quiet xrayH-ipv6.service; then legacy_enabled=1; fi
  shopt -u nullglob
- printf '%s\\n' "$legacy_service_exists" > "$backup_dir/legacy-service-exists"
- printf '%s\\n' "$legacy_config_exists" > "$backup_dir/legacy-config-exists"
- printf '%s\\n' "$legacy_active" > "$backup_dir/legacy-active"
- printf '%s\\n' "$legacy_enabled" > "$backup_dir/legacy-enabled"
+ printf '%s\n' "$legacy_service_exists" > "$backup_dir/legacy-service-exists"
+ printf '%s\n' "$legacy_config_exists" > "$backup_dir/legacy-config-exists"
+ printf '%s\n' "$legacy_active" > "$backup_dir/legacy-active"
+ printf '%s\n' "$legacy_enabled" > "$backup_dir/legacy-enabled"
  abort_batch_deployment() {
    local reason="$1" cleanup_item cleanup_src
    for cleanup_item in "${staged_configs[@]}" "${staged_units[@]}"; do cleanup_src="${cleanup_item%%|*}"; rm -f "$cleanup_src"; done
@@ -478,7 +478,7 @@ write_config_and_restart() {
    chown root:"$group" "$tmp_config" && chmod 0640 "$tmp_config" || { rm -f "$tmp_config"; abort_batch_deployment "设置批次配置权限失败"; return 1; }
    if ! "$XRAY_BIN" run -test -config "$tmp_config"; then rm -f "$tmp_config"; abort_batch_deployment "第 $((i+1)) 批 Xray 配置校验失败"; return 1; fi
    tmp_unit="$(mktemp "$SYSTEMD_UNIT_DIR/.${SERVICE_PREFIX}$((i+1)).XXXXXX")" || { rm -f "$tmp_config"; abort_batch_deployment "创建 systemd 临时文件失败"; return 1; }
-   cat > "$tmp_unit" <<UNIT
+   if ! cat > "$tmp_unit" <<UNIT
 [Unit]
 Description=XrayH IPv6 batch $((i+1)) ($count egresses)
 Wants=network-online.target
@@ -499,6 +499,7 @@ ReadWritePaths=$LOG_DIR
 [Install]
 WantedBy=multi-user.target
 UNIT
+   then rm -f "$tmp_config" "$tmp_unit"; abort_batch_deployment "写入临时 systemd 服务文件失败"; return 1; fi
    chmod 0644 "$tmp_unit" || { rm -f "$tmp_config" "$tmp_unit"; abort_batch_deployment "设置 systemd 服务文件权限失败"; return 1; }
    staged_configs+=("$tmp_config|$config_file")
    staged_units+=("$tmp_unit|$unit_file")
