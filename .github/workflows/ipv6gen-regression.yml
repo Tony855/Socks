@@ -1,0 +1,30 @@
+name: IPv6 generator regression
+
+on:
+  pull_request:
+    paths:
+      - "ipv6gen.sh"
+      - "tests/ipv6gen-regression.sh"
+      - ".github/workflows/ipv6gen-regression.yml"
+  push:
+    branches: [main]
+    paths:
+      - "ipv6gen.sh"
+      - "tests/ipv6gen-regression.sh"
+      - ".github/workflows/ipv6gen-regression.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Install YAML dependency
+        run: python -m pip install --disable-pip-version-check PyYAML
+      - name: Run shell and helper regression tests
+        run: bash tests/ipv6gen-regression.sh "$GITHUB_WORKSPACE/ipv6gen.sh"
