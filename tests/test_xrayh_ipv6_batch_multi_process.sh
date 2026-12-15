@@ -76,7 +76,7 @@ INBOUND_UUID=invalid-uuid
 if generate_batch_config 0 "$tmp/invalid-vmess.json" >/dev/null 2>&1; then fail 'invalid batch VMess UUID accepted'; fi
 INBOUND_UUID=11111111-1111-4111-8111-111111111111
 generate_batch_config 0 "$tmp/valid-vmess.json" || fail 'valid VMess UUID rejected'
-jq -e '.inbounds[0].protocol=="vmess"' "$tmp/valid-vmess.json" >/dev/null || fail 'VMess batch config protocol missing'
+jq -e '.inbounds[0].protocol=="vmess"' "$tmp/valid-vmess.json" >/dev/null || { cat "$tmp/valid-vmess.json" >&2; fail "VMess batch config protocol missing"; }
 pass=$((pass+6))
 
 ! grep -Fq -- '--proxy-user' "$script" || fail 'proxy credentials exposed on curl command line'
