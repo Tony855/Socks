@@ -421,6 +421,16 @@ write_config_and_restart() {
  local total batches i count first last config_file unit_file unit_name group backup_dir item src dst old_unit old_index
  local -a staged_configs=() staged_units=()
 
+
+ total="${#EGRESS_IPV6_LIST[@]}"
+ validate_batch_port_range "$total" || return 1
+ batches="$(batch_count "$total")"
+ group="$(id -gn nobody)"
+ install -d -o root -g "$group" -m 0750 "$CONFIG_DIR" || { die "创建配置目录失败"; return 1; }
+ install -d -o nobody -g "$group" -m 0750 "$LOG_DIR" || { die "创建日志目录失败"; return 1; }
+ touch "$LOG_DIR/access.log" "$LOG_DIR/error.log" || { die "创建日志文件失败"; return 1; }
+ chown nobody:"$group" "$LOG_DIR/access.log" "$LOG_DIR/error.log" || return 1
+ chmod 0640 "$LOG_DIR/access.log" "$LOG_DIR/error.log" || return 1
  backup_dir="$(mktemp "${TMPDIR:-/tmp}/xrayh-ipv6-batch-deploy.XXXXXX")" || { die "无法创建批次部署恢复点"; return 1; }
  mkdir -p "$backup_dir/configs" "$backup_dir/units" || { rm -rf "$backup_dir"; die "无法创建批次部署恢复目录"; return 1; }
  : > "$backup_dir/old-units"; : > "$backup_dir/old-active"; : > "$backup_dir/old-enabled"
@@ -455,15 +465,6 @@ write_config_and_restart() {
    return 1
  }
 
- total="${#EGRESS_IPV6_LIST[@]}"
- validate_batch_port_range "$total" || return 1
- batches="$(batch_count "$total")"
- group="$(id -gn nobody)"
- install -d -o root -g "$group" -m 0750 "$CONFIG_DIR" || { die "创建配置目录失败"; return 1; }
- install -d -o nobody -g "$group" -m 0750 "$LOG_DIR" || { die "创建日志目录失败"; return 1; }
- touch "$LOG_DIR/access.log" "$LOG_DIR/error.log" || { die "创建日志文件失败"; return 1; }
- chown nobody:"$group" "$LOG_DIR/access.log" "$LOG_DIR/error.log" || return 1
- chmod 0640 "$LOG_DIR/access.log" "$LOG_DIR/error.log" || return 1
  for ((i=0; i<batches; i++)); do
    count="$(batch_size "$total" "$i")"
    first="$(batch_start_port "$i")"
@@ -498,7 +499,7 @@ ReadWritePaths=$LOG_DIR
 [Install]
 WantedBy=multi-user.target
 UNIT
-   chmod 0644 "$tmp_unit" || { rm -f "$tmp_config" "$tmp_unit"; return 1; }
+   chmod 0644 "$tmp_unit" || { rm -f "$tmp_config" "$tmp_unit"; abort_batch_deployment "设置 systemd 服务文件权限失败"; return 1; }
    staged_configs+=("$tmp_config|$config_file")
    staged_units+=("$tmp_unit|$unit_file")
    log "已生成批次 $((i+1))：$count 个 IPv6，端口 $first-$last"
@@ -529,7 +530,8 @@ for offset in range(total):
         print(f"监听检查失败 {host}:{port}: {exc}",file=sys.stderr); sys.exit(1)
 print(f"已验证全部 {total} 个 TCP 入站端口")
 PY
- then abort_batch_deployment "批次监听验证失败"; return 1; fi check_batch_egress || { abort_batch_deployment "批次出口验证失败"; return 1; }
+ then abort_batch_deployment "批次监听验证失败"; return 1; fi
+ check_batch_egress || { abort_batch_deployment "批次出口验证失败"; return 1; }
  # Remove obsolete managed batch units only after all desired units are active.
  local old_unit old_index
  shopt -s nullglob
@@ -537,7 +539,7 @@ PY
    old_index="${old_unit##*${SERVICE_PREFIX}}"; old_index="${old_index%.service}"
    [[ "$old_index" =~ ^[0-9]+$ ]] || continue
    if (( old_index > batches )); then
-     systemctl disable --now "${SERVICE_PREFIX}${old_index}.service" >/dev/null 2>&1 || { die "停止废弃批次服务失败：${SERVICE_PREFIX}${old_index}.service"; return 1; }
+     systemctl disable --now "${SERVICE_PREFIX}${old_index}.service" >/dev/null 2>&1 || { abort_batch_deployment "停止废弃批次服务失败：${SERVICE_PREFIX}${old_index}.service"; return 1; }
      rm -f "$old_unit" "$CONFIG_DIR/batch-${old_index}.json"
    fi
  done
