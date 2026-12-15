@@ -8,9 +8,30 @@ CONFIG_FILE="$CONFIG_DIR/config.json"
 SERVICE_FILE="/etc/systemd/system/xrayH-ipv6.service"
 LOG_DIR="/var/log/xrayH-ipv6"
 XRAY_BIN="${XRAY_BIN:-}"
+# Maximum IPv6 egresses handled by each independent Xray process.
+IP_PER_PROCESS="${IP_PER_PROCESS:-50}"
 
 log() { printf '[XrayH-ipv6] %s\n' "$*"; }
 die() { log "错误：$*" >&2; return 1; }
+validate_ip_per_process() {
+  [[ "$IP_PER_PROCESS" =~ ^[1-9][0-9]*$ ]] || { die "IP_PER_PROCESS 必须是正整数"; return 1; }
+  (( IP_PER_PROCESS <= 65535 )) || { die "IP_PER_PROCESS 不能超过 65535"; return 1; }
+}
+batch_count() {
+  local total="$1"
+  (( total == 0 )) && { echo 0; return; }
+  echo $(( (total + IP_PER_PROCESS - 1) / IP_PER_PROCESS ))
+}
+batch_start_port() {
+  local batch_index="$1"
+  echo $(( 10#$INBOUND_PORT + (batch_index * IP_PER_PROCESS) ))
+}
+batch_size() {
+  local total="$1" batch_index="$2" remaining
+  remaining=$(( total - batch_index * IP_PER_PROCESS ))
+  (( remaining > IP_PER_PROCESS )) && remaining="$IP_PER_PROCESS"
+  echo "$remaining"
+}
 valid_port() {
   [[ "$1" =~ ^[0-9]{1,5}$ ]] || return 1
   (( 10#$1 >= 1024 && 10#$1 <= 65535 ))
@@ -521,6 +542,7 @@ prompt_and_run() {
  write_config_and_restart
 }
 main() {
+ validate_ip_per_process || return 1
  if (( $# == 0 )); then prompt_and_run; return; fi
  case "$1" in
    --version|-v) echo "$SCRIPT_VERSION" ;;
