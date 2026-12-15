@@ -537,10 +537,12 @@ set_ipv6_dns() {
 set_ipv4_dns() {
   refresh_info || return 1
   local input bak
+  local default_dns="8.8.8.8 1.1.1.1"
   echo "请输入 IPv4 DNS 地址（可用空格或逗号分隔多个地址）。"
-  echo "输入 none 清除 IPv4 DNS；直接回车取消。"
-  read -rp "IPv4 DNS: " input || return 0
-  [[ -z "$input" ]] && { echo "已取消"; return 0; }
+  echo "默认 DNS：$default_dns"
+  echo "直接回车使用默认 DNS；输入 none 清除 IPv4 DNS。"
+  read -rp "IPv4 DNS [默认]: " input || return 0
+  [[ -z "$input" ]] && input=$default_dns
   confirm "更新 $NETPLAN_FILE 中 $ETH_KEY 的 IPv4 DNS，并保留现有 IPv6 DNS？" || { echo "已取消"; return 0; }
   bak="$NETPLAN_FILE.bak.$(date +%Y%m%d%H%M%S)"
   cp -a "$NETPLAN_FILE" "$bak"
