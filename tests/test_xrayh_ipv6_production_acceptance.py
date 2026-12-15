@@ -52,10 +52,13 @@ for batch, start in ((1, 0), (2, 2)):
     "2: eth0 inet6 2606:4700:4700::1001/64 scope global\n"
     "2: eth0 inet6 2001:4860:4860::8888/64 scope global\nEOF\n")
 (bin_dir / "ss").write_text(
-    "#!/bin/sh\ncat <<'EOF'\n"
-    "LISTEN 0 4096 127.0.0.1:21080 0.0.0.0:*\n"
-    "LISTEN 0 4096 127.0.0.1:21081 0.0.0.0:*\n"
-    "LISTEN 0 4096 127.0.0.1:21082 0.0.0.0:*\nEOF\n")
+    "#!/bin/sh\\nif [ \\"$2\\" = \\"-lnu\\" ]; then\\n"
+    "  echo 'UNCONN 0 0 127.0.0.1:21080 0.0.0.0:*'\\n"
+    "else\\n"
+    "  cat <<'EOF'\\n"
+    "LISTEN 0 4096 127.0.0.1:21080 0.0.0.0:*\\n"
+    "LISTEN 0 4096 127.0.0.1:21081 0.0.0.0:*\\n"
+    "LISTEN 0 4096 127.0.0.1:21082 0.0.0.0:*\\nEOF\\nfi\\n")
 curl_script = "#!/usr/bin/env python3\nimport os,sys\nproxy=sys.argv[sys.argv.index('--proxy')+1]\nport=int(proxy.rsplit(':',1)[1])\nexpected={21080:'2606:4700:4700::1111',21081:'2606:4700:4700::1001'}\nprint('2001:db8::1' if os.environ.get('CURL_WRONG')=='1' else expected.get(port,''))\n"
 (bin_dir / "curl").write_text(curl_script)
 for path in bin_dir.iterdir():
@@ -83,6 +86,7 @@ def invoke(mode, extra=None, expected=0):
 quick = invoke("--quick")
 assert "PRODUCTION ACCEPTANCE: PASS (3 IPv6 inbound(s), 2 Xray process(es))" in quick
 network = invoke("--network")
+assert "SOCKS UDP listener 127.0.0.1:21080" in network
 assert "live proxy egress port 21080" in network
 assert "live proxy egress port 21081" in network
 assert "VMess live proxy probes skipped" in network
