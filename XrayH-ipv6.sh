@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # XrayH: public IPv4 inbound, direct IPv6 egress. Independent of legacy scripts.
-# Version: 1.2.0
+# Version: 1.3.0
 set -Eeuo pipefail
 SCRIPT_VERSION="1.3.0"
 CONFIG_DIR="/etc/xrayH-ipv6"
@@ -320,13 +320,39 @@ PY
 
 check_batch_egress() {
   [[ "$INBOUND_PROTOCOL" == socks || "$INBOUND_PROTOCOL" == http ]] || { log "VMess 暂不执行自动端到端出口探测"; return 0; }
-  local i port expected actual proxy_url
+  local i port expected actual proxy_url curl_config
+  curl_config="$(mktemp "${TMPDIR:-/tmp}/xrayh-batch-curl.XXXXXX")" || { die "无法创建批次 curl 凭据文件"; return 1; }
+  chmod 0600 "$curl_config" || { rm -f "$curl_config"; die "无法保护批次 curl 凭据文件"; return 1; }
+  if ! python3 - "$curl_config" "$INBOUND_USER" "$INBOUND_PASS" <<'PY'
+import sys
+path,user,password=sys.argv[1:]
+if any(c in user+password for c in "\r\n"):
+ print("代理凭据不能包含换行符",file=sys.stderr); sys.exit(1)
+def quote(value):
+ return '"' + value.replace('\\', '\\\\').replace('"', '\\"' ) + '"'
+with open(path,"w",encoding="utf-8") as f:
+ f.write("proxy-user = " + quote(user+":"+password) + "\n")
+PY
+  then
+    rm -f "$curl_config"
+    die "无法安全生成批次 curl 凭据文件"
+    return 1
+  fi
   for ((i=0; i<${#EGRESS_IPV6_LIST[@]}; i++)); do
     port=$((10#$INBOUND_PORT+i)); expected="${EGRESS_IPV6_LIST[$i]}"
     if [[ "$INBOUND_PROTOCOL" == socks ]]; then proxy_url="socks5h://$INBOUND_LISTEN_IPV4:$port"; else proxy_url="http://$INBOUND_LISTEN_IPV4:$port"; fi
-    actual="$(curl --silent --show-error --fail --max-time "${XRAY_EGRESS_TIMEOUT:-12}" --proxy "$proxy_url" --proxy-user "$INBOUND_USER:$INBOUND_PASS" https://api64.ipify.org 2>/dev/null)" || { die "端口 $port IPv6 出口探测失败"; return 1; }
-    [[ "$actual" == "$expected" ]] || { die "端口 $port 出口不匹配：期望 $expected，实际 $actual"; return 1; }
+    actual="$(curl --silent --show-error --fail --max-time "${XRAY_EGRESS_TIMEOUT:-12}" --config "$curl_config" --proxy "$proxy_url" https://api64.ipify.org 2>/dev/null)" || {
+      rm -f "$curl_config"
+      die "端口 $port IPv6 出口探测失败"
+      return 1
+    }
+    if [[ "$actual" != "$expected" ]]; then
+      rm -f "$curl_config"
+      die "端口 $port 出口不匹配：期望 $expected，实际 $actual"
+      return 1
+    fi
   done
+  rm -f "$curl_config"
   log "全部 ${#EGRESS_IPV6_LIST[@]} 个代理端口的 IPv6 出口验证通过"
 }
 write_config_and_restart() {
