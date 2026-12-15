@@ -5,7 +5,8 @@ set -Eeuo pipefail
 SCRIPT_VERSION="1.3.0"
 CONFIG_DIR="/etc/xrayH-ipv6"
 CONFIG_FILE="$CONFIG_DIR/config.json"
-SERVICE_FILE="/etc/systemd/system/xrayH-ipv6.service"
+SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
+SERVICE_FILE="$SYSTEMD_UNIT_DIR/xrayH-ipv6.service"
 LOG_DIR="/var/log/xrayH-ipv6"
 XRAY_BIN="${XRAY_BIN:-}"
 # Maximum IPv6 egresses handled by each independent Xray process.
@@ -355,6 +356,48 @@ PY
   rm -f "$curl_config"
   log "全部 ${#EGRESS_IPV6_LIST[@]} 个代理端口的 IPv6 出口验证通过"
 }
+
+rollback_batch_deployment() {
+  local backup_dir="$1" config_dir="$2" unit_dir="$3" legacy_service="$4" legacy_config="$5"
+  local path unit legacy_active=0 legacy_enabled=0 legacy_service_exists=0 legacy_config_exists=0 failed=0
+  [[ -f "$backup_dir/legacy-active" ]] && read -r legacy_active < "$backup_dir/legacy-active"
+  [[ -f "$backup_dir/legacy-enabled" ]] && read -r legacy_enabled < "$backup_dir/legacy-enabled"
+  [[ -f "$backup_dir/legacy-service-exists" ]] && read -r legacy_service_exists < "$backup_dir/legacy-service-exists"
+  [[ -f "$backup_dir/legacy-config-exists" ]] && read -r legacy_config_exists < "$backup_dir/legacy-config-exists"
+  shopt -s nullglob
+  for path in "$unit_dir"/${SERVICE_PREFIX}*.service; do
+    unit="${path##*/}"
+    systemctl disable --now "$unit" >/dev/null 2>&1 || true
+  done
+  rm -f "$config_dir"/batch-*.json "$unit_dir"/${SERVICE_PREFIX}*.service
+  [[ ! -d "$backup_dir/configs" ]] || cp -a "$backup_dir/configs/." "$config_dir/" || failed=1
+  [[ ! -d "$backup_dir/units" ]] || cp -a "$backup_dir/units/." "$unit_dir/" || failed=1
+  if (( legacy_service_exists )); then cp -a "$backup_dir/legacy-service" "$legacy_service" || failed=1; else rm -f "$legacy_service"; fi
+  if (( legacy_config_exists )); then cp -a "$backup_dir/legacy-config" "$legacy_config" || failed=1; else rm -f "$legacy_config"; fi
+  systemctl daemon-reload || failed=1
+  if [[ -f "$backup_dir/old-units" ]]; then
+    while IFS= read -r unit; do
+      [[ -n "$unit" ]] || continue
+      if grep -Fxq "$unit" "$backup_dir/old-enabled"; then systemctl enable "$unit" >/dev/null 2>&1 || failed=1
+      else systemctl disable "$unit" >/dev/null 2>&1 || failed=1; fi
+      if grep -Fxq "$unit" "$backup_dir/old-active"; then
+        systemctl restart "$unit" >/dev/null 2>&1 || failed=1
+        systemctl is-active --quiet "$unit" || failed=1
+      fi
+    done < "$backup_dir/old-units"
+  fi
+  if (( legacy_service_exists )); then
+    if (( legacy_enabled )); then systemctl enable xrayH-ipv6.service >/dev/null 2>&1 || failed=1
+    else systemctl disable xrayH-ipv6.service >/dev/null 2>&1 || failed=1; fi
+    if (( legacy_active )); then
+      systemctl restart xrayH-ipv6.service >/dev/null 2>&1 || failed=1
+      systemctl is-active --quiet xrayH-ipv6.service || failed=1
+    fi
+  fi
+  shopt -u nullglob
+  return "$failed"
+}
+
 write_config_and_restart() {
  [[ "$EUID" -eq 0 ]] || { die "请使用 root 运行"; return 1; }
  [[ "${INBOUND_SECURITY_ACK:-0}" == 1 ]] || { die "公网入站未启用 TLS；请确认防火墙来源白名单并设置 INBOUND_SECURITY_ACK=1"; return 1; }
@@ -375,7 +418,43 @@ write_config_and_restart() {
  for discovered_ipv6 in "${EGRESS_IPV6_LIST[@]}"; do
    is_local_ipv6 "$discovered_ipv6" || { die "指定的 IPv6 未配置在本机网卡：$discovered_ipv6"; return 1; }
  done
- local total batches i count first last config_file unit_file unit_name group
+ local total batches i count first last config_file unit_file unit_name group backup_dir item src dst old_unit old_index
+ local -a staged_configs=() staged_units=()
+
+ backup_dir="$(mktemp "${TMPDIR:-/tmp}/xrayh-ipv6-batch-deploy.XXXXXX")" || { die "无法创建批次部署恢复点"; return 1; }
+ mkdir -p "$backup_dir/configs" "$backup_dir/units" || { rm -rf "$backup_dir"; die "无法创建批次部署恢复目录"; return 1; }
+ : > "$backup_dir/old-units"; : > "$backup_dir/old-active"; : > "$backup_dir/old-enabled"
+ local legacy_service_exists=0 legacy_config_exists=0 legacy_active=0 legacy_enabled=0
+ shopt -s nullglob
+ for old_unit in "$SYSTEMD_UNIT_DIR"/${SERVICE_PREFIX}*.service; do
+   unit_name="${old_unit##*/}"
+   cp -a "$old_unit" "$backup_dir/units/" || { rm -rf "$backup_dir"; die "备份旧批次服务文件失败"; return 1; }
+   printf '%s\\n' "$unit_name" >> "$backup_dir/old-units"
+   systemctl is-active --quiet "$unit_name" && printf '%s\\n' "$unit_name" >> "$backup_dir/old-active" || true
+   systemctl is-enabled --quiet "$unit_name" && printf '%s\\n' "$unit_name" >> "$backup_dir/old-enabled" || true
+ done
+ for old_unit in "$CONFIG_DIR"/batch-*.json; do cp -a "$old_unit" "$backup_dir/configs/" || { rm -rf "$backup_dir"; die "备份旧批次配置失败"; return 1; }; done
+ if [[ -f "$SERVICE_FILE" ]]; then legacy_service_exists=1; cp -a "$SERVICE_FILE" "$backup_dir/legacy-service" || { rm -rf "$backup_dir"; die "备份旧单实例服务文件失败"; return 1; }; fi
+ if [[ -f "$CONFIG_FILE" ]]; then legacy_config_exists=1; cp -a "$CONFIG_FILE" "$backup_dir/legacy-config" || { rm -rf "$backup_dir"; die "备份旧单实例配置失败"; return 1; }; fi
+ if systemctl is-active --quiet xrayH-ipv6.service; then legacy_active=1; fi
+ if systemctl is-enabled --quiet xrayH-ipv6.service; then legacy_enabled=1; fi
+ shopt -u nullglob
+ printf '%s\\n' "$legacy_service_exists" > "$backup_dir/legacy-service-exists"
+ printf '%s\\n' "$legacy_config_exists" > "$backup_dir/legacy-config-exists"
+ printf '%s\\n' "$legacy_active" > "$backup_dir/legacy-active"
+ printf '%s\\n' "$legacy_enabled" > "$backup_dir/legacy-enabled"
+ abort_batch_deployment() {
+   local reason="$1" cleanup_item cleanup_src
+   for cleanup_item in "${staged_configs[@]}" "${staged_units[@]}"; do cleanup_src="${cleanup_item%%|*}"; rm -f "$cleanup_src"; done
+   if rollback_batch_deployment "$backup_dir" "$CONFIG_DIR" "$SYSTEMD_UNIT_DIR" "$SERVICE_FILE" "$CONFIG_FILE"; then
+     rm -rf "$backup_dir"
+     die "$reason；已恢复部署前的批次服务和配置"
+   else
+     die "$reason；批次回滚不完整，恢复文件保留在：$backup_dir"
+   fi
+   return 1
+ }
+
  total="${#EGRESS_IPV6_LIST[@]}"
  validate_batch_port_range "$total" || return 1
  batches="$(batch_count "$total")"
@@ -385,20 +464,19 @@ write_config_and_restart() {
  touch "$LOG_DIR/access.log" "$LOG_DIR/error.log" || { die "创建日志文件失败"; return 1; }
  chown nobody:"$group" "$LOG_DIR/access.log" "$LOG_DIR/error.log" || return 1
  chmod 0640 "$LOG_DIR/access.log" "$LOG_DIR/error.log" || return 1
- local -a staged_configs=() staged_units=()
  for ((i=0; i<batches; i++)); do
    count="$(batch_size "$total" "$i")"
    first="$(batch_start_port "$i")"
    last=$((first+count-1))
    config_file="$CONFIG_DIR/batch-$((i+1)).json"
    unit_name="${SERVICE_PREFIX}$((i+1)).service"
-   unit_file="/etc/systemd/system/$unit_name"
+   unit_file="$SYSTEMD_UNIT_DIR/$unit_name"
    local tmp_config tmp_unit
-   tmp_config="$(mktemp "$CONFIG_DIR/.batch-$((i+1)).XXXXXX")" || { die "创建批次临时配置失败"; return 1; }
-   if ! generate_batch_config "$i" "$tmp_config"; then rm -f "$tmp_config"; die "生成第 $((i+1)) 批配置失败"; return 1; fi
-   chown root:"$group" "$tmp_config" && chmod 0640 "$tmp_config" || { rm -f "$tmp_config"; die "设置批次配置权限失败"; return 1; }
-   if ! "$XRAY_BIN" run -test -config "$tmp_config"; then rm -f "$tmp_config"; die "第 $((i+1)) 批 Xray 配置校验失败"; return 1; fi
-   tmp_unit="$(mktemp "/etc/systemd/system/.${SERVICE_PREFIX}$((i+1)).XXXXXX")" || { rm -f "$tmp_config"; die "创建 systemd 临时文件失败"; return 1; }
+   tmp_config="$(mktemp "$CONFIG_DIR/.batch-$((i+1)).XXXXXX")" || { abort_batch_deployment "创建批次临时配置失败"; return 1; }
+   if ! generate_batch_config "$i" "$tmp_config"; then rm -f "$tmp_config"; abort_batch_deployment "生成第 $((i+1)) 批配置失败"; return 1; fi
+   chown root:"$group" "$tmp_config" && chmod 0640 "$tmp_config" || { rm -f "$tmp_config"; abort_batch_deployment "设置批次配置权限失败"; return 1; }
+   if ! "$XRAY_BIN" run -test -config "$tmp_config"; then rm -f "$tmp_config"; abort_batch_deployment "第 $((i+1)) 批 Xray 配置校验失败"; return 1; fi
+   tmp_unit="$(mktemp "$SYSTEMD_UNIT_DIR/.${SERVICE_PREFIX}$((i+1)).XXXXXX")" || { rm -f "$tmp_config"; abort_batch_deployment "创建 systemd 临时文件失败"; return 1; }
    cat > "$tmp_unit" <<UNIT
 [Unit]
 Description=XrayH IPv6 batch $((i+1)) ($count egresses)
@@ -427,20 +505,20 @@ UNIT
  done
  # Install all validated configs and unit files before restarting any batch.
  local item src dst
- for item in "${staged_configs[@]}"; do src="${item%%|*}"; dst="${item#*|}"; mv -f "$src" "$dst" || { die "安装配置失败：$dst"; return 1; }; done
- for item in "${staged_units[@]}"; do src="${item%%|*}"; dst="${item#*|}"; mv -f "$src" "$dst" || { die "安装服务文件失败：$dst"; return 1; }; done
- systemctl daemon-reload || { die "systemd daemon-reload 失败"; return 1; }
+ for item in "${staged_configs[@]}"; do src="${item%%|*}"; dst="${item#*|}"; mv -f "$src" "$dst" || { abort_batch_deployment "安装配置失败：$dst"; return 1; }; done
+ for item in "${staged_units[@]}"; do src="${item%%|*}"; dst="${item#*|}"; mv -f "$src" "$dst" || { abort_batch_deployment "安装服务文件失败：$dst"; return 1; }; done
+ systemctl daemon-reload || { abort_batch_deployment "systemd daemon-reload 失败"; return 1; }
  # Stop the legacy singleton first because it owns the base port.
  if systemctl is-active --quiet xrayH-ipv6.service; then
-   systemctl disable --now xrayH-ipv6.service || { die "无法停止旧版单实例服务，避免端口冲突"; return 1; }
+   systemctl disable --now xrayH-ipv6.service || { abort_batch_deployment "无法停止旧版单实例服务，避免端口冲突"; return 1; }
  fi
  for ((i=0; i<batches; i++)); do
    unit_name="${SERVICE_PREFIX}$((i+1)).service"
-   systemctl enable "$unit_name" || { die "启用服务失败：$unit_name"; return 1; }
-   systemctl restart "$unit_name" || { die "启动服务失败：$unit_name"; return 1; }
-   systemctl is-active --quiet "$unit_name" || { die "服务未进入 active：$unit_name"; return 1; }
+   systemctl enable "$unit_name" || { abort_batch_deployment "启用服务失败：$unit_name"; return 1; }
+   systemctl restart "$unit_name" || { abort_batch_deployment "启动服务失败：$unit_name"; return 1; }
+   systemctl is-active --quiet "$unit_name" || { abort_batch_deployment "服务未进入 active：$unit_name"; return 1; }
  done
- python3 - "$INBOUND_LISTEN_IPV4" "$INBOUND_PORT" "$total" <<\PY
+ if !  python3 - "$INBOUND_LISTEN_IPV4" "$INBOUND_PORT" "$total" <<\PY
 import socket,sys
 host,base,total=sys.argv[1],int(sys.argv[2]),int(sys.argv[3])
 for offset in range(total):
@@ -451,11 +529,11 @@ for offset in range(total):
         print(f"监听检查失败 {host}:{port}: {exc}",file=sys.stderr); sys.exit(1)
 print(f"已验证全部 {total} 个 TCP 入站端口")
 PY
- check_batch_egress || { die "批次出口验证失败；服务已启动，请检查失败批次"; return 1; }
+ then abort_batch_deployment "批次监听验证失败"; return 1; fi check_batch_egress || { abort_batch_deployment "批次出口验证失败"; return 1; }
  # Remove obsolete managed batch units only after all desired units are active.
  local old_unit old_index
  shopt -s nullglob
- for old_unit in /etc/systemd/system/${SERVICE_PREFIX}*.service; do
+ for old_unit in "$SYSTEMD_UNIT_DIR"/${SERVICE_PREFIX}*.service; do
    old_index="${old_unit##*${SERVICE_PREFIX}}"; old_index="${old_index%.service}"
    [[ "$old_index" =~ ^[0-9]+$ ]] || continue
    if (( old_index > batches )); then
@@ -464,12 +542,13 @@ PY
    fi
  done
  shopt -u nullglob
- systemctl daemon-reload || { die "清理旧批次后 daemon-reload 失败"; return 1; }
+ systemctl daemon-reload || { abort_batch_deployment "清理旧批次后 daemon-reload 失败"; return 1; }
  # Disable the legacy single-instance unit after batch services are healthy.
  if [[ -f "$SERVICE_FILE" ]]; then
    rm -f "$SERVICE_FILE" "$CONFIG_FILE"
-   systemctl daemon-reload || { die "移除旧版服务后 daemon-reload 失败"; return 1; }
+   systemctl daemon-reload || { abort_batch_deployment "移除旧版服务后 daemon-reload 失败"; return 1; }
  fi
+ rm -rf "$backup_dir"
  log "批量部署完成：$total 个 IPv6，$batches 个 Xray 进程，每进程最多 $IP_PER_PROCESS 个 IPv6"
 }
 
