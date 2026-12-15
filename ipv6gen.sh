@@ -212,27 +212,48 @@ def cmd_dns(a):
         eth = doc["network"]["ethernets"][a.key]
     except (KeyError, TypeError):
         raise SystemExit(f"netplan 配置中不存在网卡条目: {a.key}")
+    if not isinstance(eth, dict):
+        raise SystemExit("网卡配置格式无效，拒绝修改")
     nameservers = eth.setdefault("nameservers", {})
     if not isinstance(nameservers, dict):
         raise SystemExit("nameservers 配置格式无效，拒绝修改")
-    current = list(nameservers.get("addresses") or [])
+    raw = nameservers.get("addresses", [])
+    if raw is None:
+        raw = []
+    if not isinstance(raw, list):
+        raise SystemExit("nameservers.addresses 必须是列表，拒绝修改")
+    current = []
+    seen = set()
+    for value in raw:
+        try:
+            parsed = ipaddress.ip_address(str(value))
+        except ValueError:
+            raise SystemExit(f"现有 DNS 地址格式无效，拒绝覆盖: {value!r}")
+        identity = str(parsed)
+        if identity not in seen:
+            current.append(str(value))
+            seen.add(identity)
     if a.clear:
-        nameservers["addresses"] = [value for value in current if ipaddress.ip_address(str(value)).version == 4]
+        nameservers["addresses"] = [
+            value for value in current
+            if ipaddress.ip_address(str(value)).version == 4
+        ]
     else:
         requested = []
         for token in a.dns:
             requested.extend(part for part in token.replace(",", " ").split() if part)
         for value in requested:
             try:
-                if ipaddress.ip_address(value).version != 6:
+                parsed = ipaddress.ip_address(value)
+                if parsed.version != 6:
                     raise ValueError()
             except ValueError:
                 raise SystemExit(f"无效 IPv6 DNS 地址: {value}")
-        merged = list(current)
-        for value in requested:
-            if value not in merged:
-                merged.append(value)
-        nameservers["addresses"] = merged
+            identity = str(parsed)
+            if identity not in seen:
+                current.append(value)
+                seen.add(identity)
+        nameservers["addresses"] = current
     atomic_dump(a.file, dump(doc))
 
 
@@ -493,12 +514,20 @@ set_ipv6_dns() {
     return 1
   fi
   if ! netplan apply; then
+    echo "Netplan 应用失败，正在恢复原配置" >&2
     cp -a "$bak" "$NETPLAN_FILE"
-    netplan generate || true
-    echo "Netplan 应用失败，已恢复配置；未重启网卡" >&2
+    if netplan generate; then
+      if ! netplan apply; then
+        echo "警告：原配置文件已恢复，但重新应用失败，请检查 DNS/网络状态" >&2
+      fi
+    else
+      echo "严重：原配置文件已恢复，但 netplan generate 仍失败" >&2
+    fi
+    echo "未重启网卡" >&2
     return 1
   fi
-  echo "IPv6 DNS 已更新并应用；原 IPv4 DNS 保留。"
+  echo "IPv6 DNS 已写入并由 Netplan 应用；原 IPv4 DNS 保留。"
+  echo "提示：应用成功不等于上游 DNS 可达，可用 resolvectl status $IFACE 检查当前解析器。"
 }
 
 export_config() {
