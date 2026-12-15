@@ -57,6 +57,28 @@ EGRESS_IPV6S='not-an-ipv6'
 if load_egress_ipv6s >/dev/null 2>&1; then fail 'malformed manual IPv6 accepted'; fi
 unset EGRESS_IPV6S
 pass=$((pass+3))
+
+# Batch config generation must enforce the same auth and UUID rules as legacy generation.
+INBOUND_PROTOCOL=socks
+INBOUND_USER=""
+if generate_batch_config 0 "$tmp/invalid-auth.json" >/dev/null 2>&1; then fail 'empty batch SOCKS username accepted'; fi
+INBOUND_USER='bad:user'
+INBOUND_PASS=secret
+if generate_batch_config 0 "$tmp/invalid-auth.json" >/dev/null 2>&1; then fail 'colon in batch SOCKS username accepted'; fi
+INBOUND_USER=test-user
+INBOUND_PASS="$(python3 -c 'print("bad" + chr(10) + "pass", end="")')"
+if generate_batch_config 0 "$tmp/invalid-auth.json" >/dev/null 2>&1; then fail 'newline in batch password accepted'; fi
+INBOUND_PROTOCOL=http
+INBOUND_PASS=""
+if generate_batch_config 0 "$tmp/invalid-auth.json" >/dev/null 2>&1; then fail 'empty batch HTTP password accepted'; fi
+INBOUND_PROTOCOL=vmess
+INBOUND_UUID=invalid-uuid
+if generate_batch_config 0 "$tmp/invalid-vmess.json" >/dev/null 2>&1; then fail 'invalid batch VMess UUID accepted'; fi
+INBOUND_UUID=11111111-1111-4111-8111-111111111111
+generate_batch_config 0 "$tmp/valid-vmess.json" || fail 'valid VMess UUID rejected'
+jq -e '.inbounds[0].protocol=="vmess"' "$tmp/valid-vmess.json" >/dev/null || fail 'VMess batch config protocol missing'
+pass=$((pass+6))
+
 ! grep -Fq -- '--proxy-user' "$script" || fail 'proxy credentials exposed on curl command line'
 grep -Fq 'chmod 0600 "$curl_config"' "$script" || fail 'batch curl credentials file is not private'
 grep -Fq -- '--config "$curl_config"' "$script" || fail 'batch curl probe does not use protected credentials file'
