@@ -41,15 +41,15 @@ bash -n XrayH-ipv6.sh
 IP_PER_PROCESS=100 ./XrayH-ipv6.sh
 
 # Optional: manually provide the local public IPv6 addresses to use.
-EGRESS_IPV6S="2001:db8:100::1,2001:db8:100::2" ./XrayH-ipv6.sh
+EGRESS_IPV6S="2606:4700:4700::1111,2606:4700:4700::1001" ./XrayH-ipv6.sh
 
 # Preview generated batch JSON without installing systemd services.
 INBOUND_PROTOCOL=socks INBOUND_LISTEN_IPV4=10.0.0.2 INBOUND_PORT=21080 \
 INBOUND_USER=test INBOUND_PASS=change-me INBOUND_UUID=11111111-1111-4111-8111-111111111111 \
-EGRESS_IPV6S="2001:db8:100::1,2001:db8:100::2" ./XrayH-ipv6.sh --generate-batch-test
+EGRESS_IPV6S="2606:4700:4700::1111,2606:4700:4700::1001" ./XrayH-ipv6.sh --generate-batch-test
 ```
 
-默认会扫描本机所有有效公网 IPv6，无需逐个手工配置。默认 `IP_PER_PROCESS=50`，可直接修改脚本顶部变量，或在运行前通过环境变量覆盖（例如 `IP_PER_PROCESS=100 ./XrayH-ipv6.sh`）。如需手动指定 IPv6，使用 `EGRESS_IPV6S`，多个地址用逗号或空格分隔；脚本会再次确认这些地址确实绑定在本机网卡上。批次端口从 `INBOUND_PORT` 开始按地址连续分配，端口范围必须完整落在 1024–65535。
+默认会扫描本机所有有效公网 IPv6，无需逐个手工配置。默认 `IP_PER_PROCESS=50`，可直接修改脚本顶部变量，或在运行前通过环境变量覆盖（例如 `IP_PER_PROCESS=100 ./XrayH-ipv6.sh`）。如需手动指定 IPv6，使用 `EGRESS_IPV6S`，多个地址用逗号或空格分隔；示例地址仅用于说明格式，实际必须替换为已绑定在本机网卡上的全局公网 IPv6。批次端口从 `INBOUND_PORT` 开始按地址连续分配，端口范围必须完整落在 1024–65535。
 
 交互时填写本机公网 IPv4 入站地址、IPv6 出站源地址、入站协议/端口和客户端认证。本机绑定模式要求公网 IPv4 配置在本机网卡；NAT 模式则填写公网映射地址和本机实际监听地址。NAT 模式不会自动修改上游路由器或云 NAT 规则，必须提前配置端口转发。请在主机和云防火墙仅开放需要的 IPv4 入站端口。
 
