@@ -128,7 +128,7 @@ def main():
                 fields = line.split()
                 if len(fields) < 4:
                     continue
-                match = re.search(r":(\\d+)$", fields[3])
+                match = re.search(r":(\d+)$", fields[3])
                 if match:
                     ports.add(int(match.group(1)))
             return ports
