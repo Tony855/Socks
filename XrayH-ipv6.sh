@@ -10,6 +10,7 @@ LOG_DIR="/var/log/xrayH-ipv6"
 XRAY_BIN="${XRAY_BIN:-}"
 # Maximum IPv6 egresses handled by each independent Xray process.
 IP_PER_PROCESS="${IP_PER_PROCESS:-50}"
+SERVICE_PREFIX="xrayH-ipv6-batch-"
 
 log() { printf '[XrayH-ipv6] %s\n' "$*"; }
 die() { log "错误：$*" >&2; return 1; }
@@ -313,6 +314,17 @@ PY
     routing:{rules:[{type:"field",inboundTag:["ipv4-in"],outboundTag:"direct-ipv6"}]}}'
 }
 
+check_batch_egress() {
+  [[ "$INBOUND_PROTOCOL" == socks || "$INBOUND_PROTOCOL" == http ]] || { log "VMess 暂不执行自动端到端出口探测"; return 0; }
+  local i port expected actual proxy_url
+  for ((i=0; i<${#EGRESS_IPV6_LIST[@]}; i++)); do
+    port=$((10#$INBOUND_PORT+i)); expected="${EGRESS_IPV6_LIST[$i]}"
+    if [[ "$INBOUND_PROTOCOL" == socks ]]; then proxy_url="socks5h://$INBOUND_LISTEN_IPV4:$port"; else proxy_url="http://$INBOUND_LISTEN_IPV4:$port"; fi
+    actual="$(curl --silent --show-error --fail --max-time "${XRAY_EGRESS_TIMEOUT:-12}" --proxy "$proxy_url" --proxy-user "$INBOUND_USER:$INBOUND_PASS" https://api64.ipify.org 2>/dev/null)" || { die "端口 $port IPv6 出口探测失败"; return 1; }
+    [[ "$actual" == "$expected" ]] || { die "端口 $port 出口不匹配：期望 $expected，实际 $actual"; return 1; }
+  done
+  log "全部 ${#EGRESS_IPV6_LIST[@]} 个代理端口的 IPv6 出口验证通过"
+}
 write_config_and_restart() {
  [[ "$EUID" -eq 0 ]] || { die "请使用 root 运行"; return 1; }
  [[ "${INBOUND_SECURITY_ACK:-0}" == 1 ]] || { die "公网入站未启用 TLS；请确认防火墙来源白名单并设置 INBOUND_SECURITY_ACK=1"; return 1; }
@@ -390,6 +402,7 @@ UNIT
    systemctl restart "$unit_name" || { die "启动服务失败：$unit_name"; return 1; }
    systemctl is-active --quiet "$unit_name" || { die "服务未进入 active：$unit_name"; return 1; }
  done
+ check_batch_egress || { die "批次出口验证失败；服务已启动，请检查失败批次"; return 1; }
  # Remove obsolete managed batch units only after all desired units are active.
  local old_unit old_index
  shopt -s nullglob
@@ -430,7 +443,7 @@ prompt_and_run() {
  else
    die "IPv4 模式只支持 local/nat"; return 1
  fi
- read -r -p "本机公网 IPv6 出站源地址 [$EGRESS_IPV6]: " a; [[ -n "$a" ]] && EGRESS_IPV6="$a"
+ log "将自动扫描本机全部有效公网 IPv6；如需手动指定，请设置 EGRESS_IPV6S（逗号或空格分隔）"
  read -r -p "IPv6 策略 UseIPv6/ForceIPv6 (默认 ForceIPv6): " a; [[ -n "$a" ]] && EGRESS_STRATEGY="$a"
  read -r -p "入站协议 socks/http/vmess (默认 socks): " a; [[ -n "$a" ]] && INBOUND_PROTOCOL="$a"
  read -r -p "入站端口 (默认 21080): " a; [[ -n "$a" ]] && INBOUND_PORT="$a"
