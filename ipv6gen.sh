@@ -223,7 +223,16 @@ def cmd_dns(a):
                 kept.append(value)
         except ValueError:
             raise SystemExit(f"nameservers 中存在无效 DNS 地址: {value!r}")
-    nameservers["addresses"] = kept + a.dns
+    requested = []
+    for token in a.dns:
+        requested.extend(part for part in token.replace(",", " ").split() if part)
+    for value in requested:
+        try:
+            if ipaddress.ip_address(value).version != 6:
+                raise ValueError()
+        except ValueError:
+            raise SystemExit(f"无效 IPv6 DNS 地址: {value}")
+    nameservers["addresses"] = kept + requested
     atomic_dump(a.file, dump(doc))
 
 def cmd_export(a):
@@ -461,6 +470,35 @@ apply_config() {
   fi
 }
 
+set_ipv6_dns() {
+  refresh_info || return 1
+  local input bak
+  echo "请输入 IPv6 DNS 地址（可用空格或逗号分隔多个地址）。"
+  echo "输入 none 清除 IPv6 DNS；直接回车取消。"
+  read -rp "IPv6 DNS: " input || return 0
+  [[ -z "$input" ]] && { echo "已取消"; return 0; }
+  confirm "更新 $NETPLAN_FILE 中 $ETH_KEY 的 IPv6 DNS，并保留现有 IPv4 DNS？" || { echo "已取消"; return 0; }
+  bak="$NETPLAN_FILE.bak.$(date +%Y%m%d%H%M%S)"
+  cp -a "$NETPLAN_FILE" "$bak"
+  if [[ "$input" == none || "$input" == NONE ]]; then
+    py dns --file "$NETPLAN_FILE" --key "$ETH_KEY"
+  else
+    py dns --file "$NETPLAN_FILE" --key "$ETH_KEY" --dns "$input"
+  fi || { cp -a "$bak" "$NETPLAN_FILE"; return 1; }
+  if ! netplan generate; then
+    cp -a "$bak" "$NETPLAN_FILE"
+    echo "Netplan 校验失败，已恢复备份" >&2
+    return 1
+  fi
+  if ! netplan apply; then
+    cp -a "$bak" "$NETPLAN_FILE"
+    netplan generate || true
+    echo "Netplan 应用失败，已恢复配置；未重启网卡" >&2
+    return 1
+  fi
+  echo "IPv6 DNS 已更新并应用；原 IPv4 DNS 保留。"
+}
+
 export_config() {
   refresh_info || return 1
   need_cur || return 1
@@ -553,6 +591,7 @@ menu() {
     echo " 5) 查看当前 netplan 配置"
     echo " 6) 从备份恢复"
     echo " 7) 检测所有 IPv6 地址的连通性"
+    echo " 8) 配置 IPv6 DNS"
     echo " 0) 退出"
     read -rp "请选择: " c || exit 0
     case $c in
@@ -563,6 +602,7 @@ menu() {
       5) if [[ -n $NETPLAN_FILE ]]; then cat "$NETPLAN_FILE"; else echo "未找到配置文件"; fi; pause ;;
       6) run restore_backup ;;
       7) run check_all ;;
+      8) run set_ipv6_dns ;;
       0) exit 0 ;;
       *) echo "无效选择" ;;
     esac
