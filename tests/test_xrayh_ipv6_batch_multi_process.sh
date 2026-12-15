@@ -56,6 +56,7 @@ if load_egress_ipv6s >/dev/null 2>&1; then fail 'link-local manual IPv6 accepted
 EGRESS_IPV6S='not-an-ipv6'
 if load_egress_ipv6s >/dev/null 2>&1; then fail 'malformed manual IPv6 accepted'; fi
 unset EGRESS_IPV6S
+EGRESS_IPV6_LIST=(2606:4700:4700::1111 2606:4700:4700::1001 2001:4860:4860::8888)
 pass=$((pass+3))
 
 # Batch config generation must enforce the same auth and UUID rules as legacy generation.
