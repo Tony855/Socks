@@ -62,21 +62,51 @@ def dump(doc):
     return yaml.safe_dump(doc, default_flow_style=False, sort_keys=False)
 
 def cmd_find(a):
-    files = [a.file] if a.file else sorted(glob.glob("/etc/netplan/*.yaml"))
+    # Netplan accepts both .yaml and .yml. Scan all files unless explicitly pinned.
+    files = [a.file] if a.file else sorted(
+        set(glob.glob("/etc/netplan/*.yaml") + glob.glob("/etc/netplan/*.yml"))
+    )
+    matches = []
     for path in files:
         try:
             doc = load(path)
-        except Exception:
+            if not isinstance(doc, dict):
+                continue
+            network = doc.get("network") or {}
+            if not isinstance(network, dict):
+                continue
+            eths = network.get("ethernets") or {}
+            if not isinstance(eths, dict):
+                continue
+            for key, cfg in eths.items():
+                if not isinstance(cfg, dict):
+                    continue
+                match = cfg.get("match") or {}
+                if not isinstance(match, dict):
+                    match = {}
+                mac = str(match.get("macaddress") or "").lower()
+                set_name = str(cfg.get("set-name") or "")
+                # Prefer exact Netplan ID / set-name, then a MAC match.
+                score = 3 if key == a.iface else 2 if set_name == a.iface else 1 if a.mac and mac == a.mac.lower() else 0
+                if score:
+                    matches.append((score, path, str(key)))
+        except (OSError, ValueError, TypeError):
             continue
-        eths = (doc.get("network") or {}).get("ethernets") or {}
-        for key, cfg in eths.items():
-            cfg = cfg or {}
-            m = ((cfg.get("match") or {}).get("macaddress") or "").lower()
-            if key == a.iface or cfg.get("set-name") == a.iface or (a.mac and m == a.mac.lower()):
-                print(path)
-                print(key)
-                return
-    sys.exit(f"在 netplan 配置中未找到网卡 {a.iface}")
+
+    if not matches:
+        sys.exit(
+            f"未找到与系统网卡 {a.iface}（MAC: {a.mac or '未知'}）匹配的 Netplan ethernets 条目。"
+            "请检查 /etc/netplan/*.yaml 和 *.yml，或使用 -f 指定正确配置文件。"
+        )
+    matches.sort(key=lambda item: (-item[0], item[1], item[2]))
+    best_score = matches[0][0]
+    best = {(path, key) for score, path, key in matches if score == best_score}
+    if len(best) != 1:
+        choices = "；".join(f"{path}: {key}" for path, key in sorted(best))
+        sys.exit(f"发现多个同等级 Netplan 匹配项，拒绝自动选择：{choices}。请使用 -f 指定配置文件。")
+    path, key = next(iter(best))
+    print(path)
+    print(key)
 
 def live_used(iface):
     result = subprocess.run(
