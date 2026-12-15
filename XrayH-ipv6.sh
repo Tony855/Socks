@@ -250,7 +250,31 @@ validate_batch_port_range() {
   last=$(( 10#$INBOUND_PORT + total - 1 ))
   (( last <= 65535 )) || { die "批量代理端口范围超过 65535"; return 1; }
 }
+validate_batch_inbound_settings() {
+  case "$INBOUND_PROTOCOL" in
+    socks|http)
+      [[ -n "${INBOUND_USER:-}" && -n "${INBOUND_PASS:-}" ]] || { die "公网 SOCKS/HTTP 入站必须设置非空用户名和密码"; return 1; }
+      [[ "$INBOUND_USER" != *:* ]] || { die "SOCKS/HTTP 用户名不能包含冒号"; return 1; }
+      python3 - "${INBOUND_USER}" "${INBOUND_PASS}" <<'PY'
+import sys
+if any(ord(char) in (10, 13) for value in sys.argv[1:] for char in value):
+    print("SOCKS/HTTP 用户名和密码不能包含换行符", file=sys.stderr)
+    sys.exit(1)
+PY
+      ;;
+    vmess)
+      valid_uuid "${INBOUND_UUID:-}" || { die "本地 VMess UUID 无效"; return 1; }
+      ;;
+    *)
+      die "本地入站只支持 socks/http/vmess"
+      return 1
+      ;;
+  esac
+}
+
 generate_batch_config() {
+  validate_batch_inbound_settings || return 1
+  valid_ipv4_bind "$INBOUND_LISTEN_IPV4" || { die "批次 IPv4 监听地址无效"; return 1; }
   local batch_index="$1" output="$2" start count
   start="$(batch_start_port "$batch_index")"
   count="$(batch_size "${#EGRESS_IPV6_LIST[@]}" "$batch_index")"
