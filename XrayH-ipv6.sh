@@ -400,12 +400,27 @@ UNIT
  for item in "${staged_configs[@]}"; do src="${item%%|*}"; dst="${item#*|}"; mv -f "$src" "$dst" || { die "安装配置失败：$dst"; return 1; }; done
  for item in "${staged_units[@]}"; do src="${item%%|*}"; dst="${item#*|}"; mv -f "$src" "$dst" || { die "安装服务文件失败：$dst"; return 1; }; done
  systemctl daemon-reload || { die "systemd daemon-reload 失败"; return 1; }
+ # Stop the legacy singleton first because it owns the base port.
+ if systemctl is-active --quiet xrayH-ipv6.service; then
+   systemctl disable --now xrayH-ipv6.service || { die "无法停止旧版单实例服务，避免端口冲突"; return 1; }
+ fi
  for ((i=0; i<batches; i++)); do
    unit_name="${SERVICE_PREFIX}$((i+1)).service"
    systemctl enable "$unit_name" || { die "启用服务失败：$unit_name"; return 1; }
    systemctl restart "$unit_name" || { die "启动服务失败：$unit_name"; return 1; }
    systemctl is-active --quiet "$unit_name" || { die "服务未进入 active：$unit_name"; return 1; }
  done
+ python3 - "$INBOUND_LISTEN_IPV4" "$INBOUND_PORT" "$total" <<\PY
+import socket,sys
+host,base,total=sys.argv[1],int(sys.argv[2]),int(sys.argv[3])
+for offset in range(total):
+    port=base+offset
+    try:
+        with socket.create_connection((host,port),timeout=2): pass
+    except OSError as exc:
+        print(f"监听检查失败 {host}:{port}: {exc}",file=sys.stderr); sys.exit(1)
+print(f"已验证全部 {total} 个 TCP 入站端口")
+PY
  check_batch_egress || { die "批次出口验证失败；服务已启动，请检查失败批次"; return 1; }
  # Remove obsolete managed batch units only after all desired units are active.
  local old_unit old_index
@@ -422,7 +437,6 @@ UNIT
  systemctl daemon-reload || { die "清理旧批次后 daemon-reload 失败"; return 1; }
  # Disable the legacy single-instance unit after batch services are healthy.
  if [[ -f "$SERVICE_FILE" ]]; then
-   systemctl disable --now xrayH-ipv6.service >/dev/null 2>&1 || log "警告：旧版单实例服务未能停止，请手动检查 xrayH-ipv6.service"
    rm -f "$SERVICE_FILE" "$CONFIG_FILE"
    systemctl daemon-reload || { die "移除旧版服务后 daemon-reload 失败"; return 1; }
  fi
