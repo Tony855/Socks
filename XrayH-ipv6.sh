@@ -1,16 +1,44 @@
 #!/usr/bin/env bash
 # XrayH: public IPv4 inbound, direct IPv6 egress. Independent of legacy scripts.
-# Version: 1.2.0
+# Version: 1.3.0
 set -Eeuo pipefail
-SCRIPT_VERSION="1.2.0"
+SCRIPT_VERSION="1.3.0"
 CONFIG_DIR="/etc/xrayH-ipv6"
 CONFIG_FILE="$CONFIG_DIR/config.json"
-SERVICE_FILE="/etc/systemd/system/xrayH-ipv6.service"
+SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
+SERVICE_FILE="$SYSTEMD_UNIT_DIR/xrayH-ipv6.service"
 LOG_DIR="/var/log/xrayH-ipv6"
 XRAY_BIN="${XRAY_BIN:-}"
+# Maximum IPv6 egresses handled by each independent Xray process.
+IP_PER_PROCESS="${IP_PER_PROCESS:-50}"
+SERVICE_PREFIX="xrayH-ipv6-batch-"
+EGRESS_STRATEGY="${EGRESS_STRATEGY:-ForceIPv6}"
+SOCKS_UDP_ENABLED="${SOCKS_UDP_ENABLED:-true}"
+INBOUND_PORT="${INBOUND_PORT:-21080}"
+INBOUND_PROTOCOL="${INBOUND_PROTOCOL:-socks}"
 
 log() { printf '[XrayH-ipv6] %s\n' "$*"; }
 die() { log "错误：$*" >&2; return 1; }
+validate_ip_per_process() {
+  [[ "$IP_PER_PROCESS" =~ ^[1-9][0-9]*$ ]] || { die "IP_PER_PROCESS 必须是正整数"; return 1; }
+  (( 10#$IP_PER_PROCESS <= 65535 )) || { die "IP_PER_PROCESS 不能超过 65535"; return 1; }
+  IP_PER_PROCESS=$((10#$IP_PER_PROCESS))
+}
+batch_count() {
+  local total="$1"
+  (( total == 0 )) && { echo 0; return; }
+  echo $(( (total + IP_PER_PROCESS - 1) / IP_PER_PROCESS ))
+}
+batch_start_port() {
+  local batch_index="$1"
+  echo $(( 10#$INBOUND_PORT + (batch_index * IP_PER_PROCESS) ))
+}
+batch_size() {
+  local total="$1" batch_index="$2" remaining
+  remaining=$(( total - batch_index * IP_PER_PROCESS ))
+  (( remaining > IP_PER_PROCESS )) && remaining="$IP_PER_PROCESS"
+  echo "$remaining"
+}
 valid_port() {
   [[ "$1" =~ ^[0-9]{1,5}$ ]] || return 1
   (( 10#$1 >= 1024 && 10#$1 <= 65535 ))
@@ -191,6 +219,88 @@ PY
   fi
   log "IPv6 代理出口验证通过：$actual"
 }
+discover_public_ipv6s() {
+  ip -o -6 addr show scope global 2>/dev/null | while read -r line; do
+    local addr flags
+    addr="$(awk '{print $4}' <<<"$line" | cut -d/ -f1)"
+    flags=" $line "
+    [[ "$flags" == *" temporary "* || "$flags" == *" tentative "* || "$flags" == *" dadfailed "* || "$flags" == *" deprecated "* ]] && continue
+    valid_global_ipv6 "$addr" && printf '%s\n' "$addr"
+  done | awk '!seen[$0]++'
+}
+load_egress_ipv6s() {
+  local raw addr
+  EGRESS_IPV6_LIST=()
+  if [[ -n "${EGRESS_IPV6S:-}" ]]; then
+    raw="${EGRESS_IPV6S//,/ }"
+    for addr in $raw; do valid_global_ipv6 "$addr" || { die "EGRESS_IPV6S 包含无效公网 IPv6：$addr"; return 1; }; EGRESS_IPV6_LIST+=("$addr"); done
+  else
+    mapfile -t EGRESS_IPV6_LIST < <(discover_public_ipv6s)
+  fi
+  ((${#EGRESS_IPV6_LIST[@]} > 0)) || { die "未发现有效公网 IPv6"; return 1; }
+  local -A seen=()
+  for addr in "${EGRESS_IPV6_LIST[@]}"; do
+    [[ -z "${seen[$addr]+x}" ]] || { die "IPv6 列表存在重复地址：$addr"; return 1; }
+    seen[$addr]=1
+  done
+}
+validate_batch_port_range() {
+  local total="$1" last
+  valid_port "$INBOUND_PORT" || { die "起始端口无效"; return 1; }
+  last=$(( 10#$INBOUND_PORT + total - 1 ))
+  (( last <= 65535 )) || { die "批量代理端口范围超过 65535"; return 1; }
+}
+validate_batch_inbound_settings() {
+  case "$INBOUND_PROTOCOL" in
+    socks|http)
+      [[ -n "${INBOUND_USER:-}" && -n "${INBOUND_PASS:-}" ]] || { die "公网 SOCKS/HTTP 入站必须设置非空用户名和密码"; return 1; }
+      [[ "$INBOUND_USER" != *:* ]] || { die "SOCKS/HTTP 用户名不能包含冒号"; return 1; }
+      python3 - "${INBOUND_USER}" "${INBOUND_PASS}" <<'PY'
+import sys
+if any(ord(char) in (10, 13) for value in sys.argv[1:] for char in value):
+    print("SOCKS/HTTP 用户名和密码不能包含换行符", file=sys.stderr)
+    sys.exit(1)
+PY
+      ;;
+    vmess)
+      valid_uuid "${INBOUND_UUID:-}" || { die "本地 VMess UUID 无效"; return 1; }
+      ;;
+    *)
+      die "本地入站只支持 socks/http/vmess"
+      return 1
+      ;;
+  esac
+}
+
+generate_batch_config() {
+  validate_batch_inbound_settings || return 1
+  valid_ipv4_bind "$INBOUND_LISTEN_IPV4" || { die "批次 IPv4 监听地址无效"; return 1; }
+  local batch_index="$1" output="$2" start count
+  start="$(batch_start_port "$batch_index")"
+  count="$(batch_size "${#EGRESS_IPV6_LIST[@]}" "$batch_index")"
+  python3 - "$output" "$start" "$count" "$INBOUND_LISTEN_IPV4" "$INBOUND_PROTOCOL" "$INBOUND_USER" "$INBOUND_PASS" "$INBOUND_UUID" "$EGRESS_STRATEGY" "$SOCKS_UDP_ENABLED" "${EGRESS_IPV6_LIST[@]:$((batch_index * IP_PER_PROCESS)):count}" <<'PY'
+import json,sys
+path,start,count,listen,proto,user,password,uuid,strategy,udp,*ipv6=sys.argv[1:]
+start,count=int(start),int(count)
+if len(ipv6)!=count: raise SystemExit('IPv6 batch size mismatch')
+if proto not in ('socks','http','vmess'): raise SystemExit('unsupported inbound protocol')
+if strategy not in ('UseIPv6','ForceIPv6'): raise SystemExit('unsupported IPv6 strategy')
+if proto=='socks' and udp not in ('true','false'): raise SystemExit('SOCKS_UDP_ENABLED must be true/false')
+inbounds=[]; outbounds=[]; rules=[]
+for index,address in enumerate(ipv6):
+    port=start+index; itag=f'ipv4-in-{port}'; otag=f'ipv6-out-{port}'
+    if proto=='socks': settings={'auth':'password','accounts':[{'user':user,'pass':password}],'udp':udp=='true'}
+    elif proto=='http': settings={'accounts':[{'user':user,'pass':password}]}
+    else: settings={'clients':[{'id':uuid,'alterId':0}]}
+    inbound={'listen':listen,'port':port,'protocol':proto,'tag':itag,'settings':settings}
+    if proto=='vmess': inbound['streamSettings']={'network':'tcp'}
+    inbounds.append(inbound)
+    outbounds.append({'protocol':'freedom','tag':otag,'sendThrough':address,'streamSettings':{'sockopt':{'domainStrategy':strategy}}})
+    rules.append({'type':'field','inboundTag':[itag],'outboundTag':otag})
+config={'log':{'loglevel':'warning','access':'/var/log/xrayH-ipv6/access.log','error':'/var/log/xrayH-ipv6/error.log'},'inbounds':inbounds,'outbounds':outbounds,'routing':{'rules':rules}}
+with open(path,'w',encoding='utf-8') as f: json.dump(config,f,ensure_ascii=False,indent=2); f.write('\n')
+PY
+}
 generate_config() {
  local proto="$INBOUND_PROTOCOL" listen="${INBOUND_LISTEN_IPV4:-$INBOUND_IPV4}" port="$INBOUND_PORT" strategy="${EGRESS_STRATEGY:-ForceIPv6}" mode="${IPV4_MODE:-local}" udp="${SOCKS_UDP_ENABLED:-true}"
  case "$proto" in socks|http|vmess) ;; *) die "本地入站只支持 socks/http/vmess"; return 1 ;; esac
@@ -233,111 +343,175 @@ PY
     routing:{rules:[{type:"field",inboundTag:["ipv4-in"],outboundTag:"direct-ipv6"}]}}'
 }
 
+check_batch_egress() {
+  [[ "$INBOUND_PROTOCOL" == socks || "$INBOUND_PROTOCOL" == http ]] || { log "VMess 暂不执行自动端到端出口探测"; return 0; }
+  local i port expected actual proxy_url curl_config
+  curl_config="$(mktemp "${TMPDIR:-/tmp}/xrayh-batch-curl.XXXXXX")" || { die "无法创建批次 curl 凭据文件"; return 1; }
+  chmod 0600 "$curl_config" || { rm -f "$curl_config"; die "无法保护批次 curl 凭据文件"; return 1; }
+  if ! python3 - "$curl_config" "$INBOUND_USER" "$INBOUND_PASS" <<'PY'
+import sys
+path,user,password=sys.argv[1:]
+if any(c in user+password for c in "\r\n"):
+ print("代理凭据不能包含换行符",file=sys.stderr); sys.exit(1)
+def quote(value):
+ return '"' + value.replace('\\', '\\\\').replace('"', '\\"' ) + '"'
+with open(path,"w",encoding="utf-8") as f:
+ f.write("proxy-user = " + quote(user+":"+password) + "\n")
+PY
+  then
+    rm -f "$curl_config"
+    die "无法安全生成批次 curl 凭据文件"
+    return 1
+  fi
+  for ((i=0; i<${#EGRESS_IPV6_LIST[@]}; i++)); do
+    port=$((10#$INBOUND_PORT+i)); expected="${EGRESS_IPV6_LIST[$i]}"
+    if [[ "$INBOUND_PROTOCOL" == socks ]]; then proxy_url="socks5h://$INBOUND_LISTEN_IPV4:$port"; else proxy_url="http://$INBOUND_LISTEN_IPV4:$port"; fi
+    actual="$(curl --silent --show-error --fail --max-time "${XRAY_EGRESS_TIMEOUT:-12}" --config "$curl_config" --proxy "$proxy_url" https://api64.ipify.org 2>/dev/null)" || {
+      rm -f "$curl_config"
+      die "端口 $port IPv6 出口探测失败"
+      return 1
+    }
+    if [[ "$actual" != "$expected" ]]; then
+      rm -f "$curl_config"
+      die "端口 $port 出口不匹配：期望 $expected，实际 $actual"
+      return 1
+    fi
+  done
+  rm -f "$curl_config"
+  log "全部 ${#EGRESS_IPV6_LIST[@]} 个代理端口的 IPv6 出口验证通过"
+}
+
+rollback_batch_deployment() {
+  local backup_dir="$1" config_dir="$2" unit_dir="$3" legacy_service="$4" legacy_config="$5"
+  local path unit legacy_active=0 legacy_enabled=0 legacy_service_exists=0 legacy_config_exists=0 failed=0
+  [[ -f "$backup_dir/legacy-active" ]] && read -r legacy_active < "$backup_dir/legacy-active"
+  [[ -f "$backup_dir/legacy-enabled" ]] && read -r legacy_enabled < "$backup_dir/legacy-enabled"
+  [[ -f "$backup_dir/legacy-service-exists" ]] && read -r legacy_service_exists < "$backup_dir/legacy-service-exists"
+  [[ -f "$backup_dir/legacy-config-exists" ]] && read -r legacy_config_exists < "$backup_dir/legacy-config-exists"
+  shopt -s nullglob
+  for path in "$unit_dir"/${SERVICE_PREFIX}*.service; do
+    unit="${path##*/}"
+    systemctl disable --now "$unit" >/dev/null 2>&1 || true
+  done
+  rm -f "$config_dir"/batch-*.json "$unit_dir"/${SERVICE_PREFIX}*.service
+  [[ ! -d "$backup_dir/configs" ]] || cp -a "$backup_dir/configs/." "$config_dir/" || failed=1
+  [[ ! -d "$backup_dir/units" ]] || cp -a "$backup_dir/units/." "$unit_dir/" || failed=1
+  if (( legacy_service_exists )); then cp -a "$backup_dir/legacy-service" "$legacy_service" || failed=1; else rm -f "$legacy_service"; fi
+  if (( legacy_config_exists )); then cp -a "$backup_dir/legacy-config" "$legacy_config" || failed=1; else rm -f "$legacy_config"; fi
+  systemctl daemon-reload || failed=1
+  if [[ -f "$backup_dir/old-units" ]]; then
+    while IFS= read -r unit; do
+      [[ -n "$unit" ]] || continue
+      if grep -Fxq "$unit" "$backup_dir/old-enabled"; then systemctl enable "$unit" >/dev/null 2>&1 || failed=1
+      else systemctl disable "$unit" >/dev/null 2>&1 || failed=1; fi
+      if grep -Fxq "$unit" "$backup_dir/old-active"; then
+        systemctl restart "$unit" >/dev/null 2>&1 || failed=1
+        systemctl is-active --quiet "$unit" || failed=1
+      fi
+    done < "$backup_dir/old-units"
+  fi
+  if (( legacy_service_exists )); then
+    if (( legacy_enabled )); then systemctl enable xrayH-ipv6.service >/dev/null 2>&1 || failed=1
+    else systemctl disable xrayH-ipv6.service >/dev/null 2>&1 || failed=1; fi
+    if (( legacy_active )); then
+      systemctl restart xrayH-ipv6.service >/dev/null 2>&1 || failed=1
+      systemctl is-active --quiet xrayH-ipv6.service || failed=1
+    fi
+  fi
+  shopt -u nullglob
+  return "$failed"
+}
+
 write_config_and_restart() {
  [[ "$EUID" -eq 0 ]] || { die "请使用 root 运行"; return 1; }
- [[ "${INBOUND_SECURITY_ACK:-0}" == 1 ]] || { die "公网入站未启用 TLS；请先配置主机/云防火墙来源 IP 白名单，并设置 INBOUND_SECURITY_ACK=1 确认风险"; return 1; }
- local firewall_ports="TCP ${INBOUND_PORT}"
- if [[ "${INBOUND_PROTOCOL:-}" == socks && "${SOCKS_UDP_ENABLED:-true}" == true ]]; then
-   firewall_ports+=" + UDP ${INBOUND_PORT}"
- fi
- log "安全警告：当前入站未启用 TLS；INBOUND_SECURITY_ACK=1 仅表示操作者确认风险，不会检查或配置主机防火墙、云安全组或来源 IP 白名单。请将 ${firewall_ports} 入站来源限制为可信客户端 IP。"
+ [[ "${INBOUND_SECURITY_ACK:-0}" == 1 ]] || { die "公网入站未启用 TLS；请确认防火墙来源白名单并设置 INBOUND_SECURITY_ACK=1"; return 1; }
  preflight_dependencies || return 1
  resolve_xray_bin || return 1
  validate_xray_path || return 1
+ validate_ip_per_process || return 1
  IPV4_MODE="${IPV4_MODE:-local}"
  INBOUND_LISTEN_IPV4="${INBOUND_LISTEN_IPV4:-$INBOUND_IPV4}"
  valid_global_ipv4 "$INBOUND_IPV4" || { die "公网 IPv4 入站地址无效"; return 1; }
  case "$IPV4_MODE" in
-   local)
-     [[ "$INBOUND_LISTEN_IPV4" == "$INBOUND_IPV4" ]] || { die "本机绑定模式下监听地址必须等于公网 IPv4"; return 1; }
-     is_local_ipv4 "$INBOUND_IPV4" || { die "本机绑定模式要求公网 IPv4 已配置在本机网卡"; return 1; }
-     ;;
-   nat)
-     is_local_bind_ipv4 "$INBOUND_LISTEN_IPV4" || { die "NAT 模式要求本地监听 IPv4 已配置在本机网卡"; return 1; }
-     ;;
-   *) die "IPv4 模式只支持 local/nat"; return 1 ;;
+   local) [[ "$INBOUND_LISTEN_IPV4" == "$INBOUND_IPV4" ]] && is_local_ipv4 "$INBOUND_IPV4" || { die "local 模式要求公网 IPv4 已绑定本机网卡且作为监听地址"; return 1; } ;;
+   nat) is_local_bind_ipv4 "$INBOUND_LISTEN_IPV4" || { die "NAT 模式要求监听 IPv4 已绑定本机网卡"; return 1; } ;;
+   *) die "IPV4_MODE 只支持 local/nat"; return 1 ;;
  esac
- is_local_ipv6 "$EGRESS_IPV6" || { die "IPv6 出站地址必须是已配置在本机网卡上的公网 IPv6"; return 1; }
- local group temp backup="" service_temp="" service_backup="" had_service=0
+ load_egress_ipv6s || return 1
+ local discovered_ipv6
+ for discovered_ipv6 in "${EGRESS_IPV6_LIST[@]}"; do
+   is_local_ipv6 "$discovered_ipv6" || { die "指定的 IPv6 未配置在本机网卡：$discovered_ipv6"; return 1; }
+ done
+ local total batches i count first last config_file unit_file unit_name group backup_dir item src dst old_unit old_index
+ local -a staged_configs=() staged_units=()
+
+
+ total="${#EGRESS_IPV6_LIST[@]}"
+ validate_batch_port_range "$total" || return 1
+ batches="$(batch_count "$total")"
  group="$(id -gn nobody)"
- if ! install -d -o root -g "$group" -m 0750 "$CONFIG_DIR"; then
-   die "创建配置目录失败：$CONFIG_DIR"
-   return 1
- fi
- if ! install -d -o nobody -g "$group" -m 0750 "$LOG_DIR"; then
-   die "创建日志目录失败：$LOG_DIR"
-   return 1
- fi
- if ! touch "$LOG_DIR/access.log" "$LOG_DIR/error.log"; then
-   die "创建 Xray 日志文件失败：$LOG_DIR"
-   return 1
- fi
- if ! chown nobody:"$group" "$LOG_DIR/access.log" "$LOG_DIR/error.log"; then
-   die "设置 Xray 日志文件所有权失败：$LOG_DIR"
-   return 1
- fi
- if ! chmod 0640 "$LOG_DIR/access.log" "$LOG_DIR/error.log"; then
-   die "设置 Xray 日志文件权限失败：$LOG_DIR"
-   return 1
- fi
- if ! temp="$(mktemp "$CONFIG_DIR/.config.XXXXXX.json")"; then
-   die "创建临时配置文件失败；现有配置未改动"
-   return 1
- fi
- if ! generate_config > "$temp"; then
-   rm -f "$temp"
-   die "生成 Xray 配置失败；现有配置未改动"
-   return 1
- fi
- if ! chown root:"$group" "$temp" || ! chmod 0640 "$temp"; then
-   rm -f "$temp"
-   die "设置临时配置文件权限失败；现有配置未改动"
-   return 1
- fi
- if ! "$XRAY_BIN" run -test -config "$temp"; then rm -f "$temp"; die "Xray 配置校验失败；现有配置未改动"; return 1; fi
- if [[ -f "$CONFIG_FILE" ]]; then backup="$CONFIG_FILE.bak.$(date +%Y%m%d_%H%M%S).${BASHPID}"; cp -a "$CONFIG_FILE" "$backup" || { rm -f "$temp" "$backup"; die "备份旧配置失败"; return 1; }; fi
- if [[ -f "$SERVICE_FILE" ]]; then
-   if ! service_backup="$(mktemp "$CONFIG_DIR/.service.XXXXXX")"; then
-     rm -f "$temp" "$backup"
-     die "创建旧服务文件备份临时文件失败；现有部署未改动"
-     return 1
-   fi
-   if ! cp -a "$SERVICE_FILE" "$service_backup"; then
-     rm -f "$temp" "$service_backup" "$backup"
-     die "备份旧服务文件失败"
-     return 1
-   fi
-   had_service=1
- fi
- local had_enabled=0 enabled_status=0
- if (( had_service )); then
-   if systemctl is-enabled --quiet xrayH-ipv6.service; then
-     had_enabled=1
+ install -d -o root -g "$group" -m 0750 "$CONFIG_DIR" || { die "创建配置目录失败"; return 1; }
+ install -d -o nobody -g "$group" -m 0750 "$LOG_DIR" || { die "创建日志目录失败"; return 1; }
+ touch "$LOG_DIR/access.log" "$LOG_DIR/error.log" || { die "创建日志文件失败"; return 1; }
+ chown nobody:"$group" "$LOG_DIR/access.log" "$LOG_DIR/error.log" || return 1
+ chmod 0640 "$LOG_DIR/access.log" "$LOG_DIR/error.log" || return 1
+ backup_dir="$(mktemp "${TMPDIR:-/tmp}/xrayh-ipv6-batch-deploy.XXXXXX")" || { die "无法创建批次部署恢复点"; return 1; }
+ mkdir -p "$backup_dir/configs" "$backup_dir/units" || { rm -rf "$backup_dir"; die "无法创建批次部署恢复目录"; return 1; }
+ : > "$backup_dir/old-units"; : > "$backup_dir/old-active"; : > "$backup_dir/old-enabled"
+ local legacy_service_exists=0 legacy_config_exists=0 legacy_active=0 legacy_enabled=0
+ shopt -s nullglob
+ for old_unit in "$SYSTEMD_UNIT_DIR"/${SERVICE_PREFIX}*.service; do
+   unit_name="${old_unit##*/}"
+   cp -a "$old_unit" "$backup_dir/units/" || { rm -rf "$backup_dir"; die "备份旧批次服务文件失败"; return 1; }
+   printf '%s\n' "$unit_name" >> "$backup_dir/old-units"
+   systemctl is-active --quiet "$unit_name" && printf '%s\n' "$unit_name" >> "$backup_dir/old-active" || true
+   systemctl is-enabled --quiet "$unit_name" && printf '%s\n' "$unit_name" >> "$backup_dir/old-enabled" || true
+ done
+ for old_unit in "$CONFIG_DIR"/batch-*.json; do cp -a "$old_unit" "$backup_dir/configs/" || { rm -rf "$backup_dir"; die "备份旧批次配置失败"; return 1; }; done
+ if [[ -f "$SERVICE_FILE" ]]; then legacy_service_exists=1; cp -a "$SERVICE_FILE" "$backup_dir/legacy-service" || { rm -rf "$backup_dir"; die "备份旧单实例服务文件失败"; return 1; }; fi
+ if [[ -f "$CONFIG_FILE" ]]; then legacy_config_exists=1; cp -a "$CONFIG_FILE" "$backup_dir/legacy-config" || { rm -rf "$backup_dir"; die "备份旧单实例配置失败"; return 1; }; fi
+ if systemctl is-active --quiet xrayH-ipv6.service; then legacy_active=1; fi
+ if systemctl is-enabled --quiet xrayH-ipv6.service; then legacy_enabled=1; fi
+ shopt -u nullglob
+ printf '%s\n' "$legacy_service_exists" > "$backup_dir/legacy-service-exists"
+ printf '%s\n' "$legacy_config_exists" > "$backup_dir/legacy-config-exists"
+ printf '%s\n' "$legacy_active" > "$backup_dir/legacy-active"
+ printf '%s\n' "$legacy_enabled" > "$backup_dir/legacy-enabled"
+ abort_batch_deployment() {
+   local reason="$1" cleanup_item cleanup_src
+   for cleanup_item in "${staged_configs[@]}" "${staged_units[@]}"; do cleanup_src="${cleanup_item%%|*}"; rm -f "$cleanup_src"; done
+   if rollback_batch_deployment "$backup_dir" "$CONFIG_DIR" "$SYSTEMD_UNIT_DIR" "$SERVICE_FILE" "$CONFIG_FILE"; then
+     rm -rf "$backup_dir"
+     die "$reason；已恢复部署前的批次服务和配置"
    else
-     enabled_status=$?
-     if (( enabled_status != 1 )); then
-       rm -f "$temp" "$service_backup" "$backup"
-       die "读取旧服务开机启用状态失败（systemctl is-enabled，退出码 $enabled_status）；现有配置未改动"
-       return 1
-     fi
+     die "$reason；批次回滚不完整，恢复文件保留在：$backup_dir"
    fi
- fi
- if ! service_temp="$(mktemp "${SERVICE_FILE}.XXXXXX")"; then
-   rm -f "$temp"
-   [[ -n "$service_backup" ]] && rm -f "$service_backup"
-   die "创建临时服务文件失败；现有配置未改动"
    return 1
- fi
- if ! cat > "$service_temp" <<UNIT
+ }
+
+ for ((i=0; i<batches; i++)); do
+   count="$(batch_size "$total" "$i")"
+   first="$(batch_start_port "$i")"
+   last=$((first+count-1))
+   config_file="$CONFIG_DIR/batch-$((i+1)).json"
+   unit_name="${SERVICE_PREFIX}$((i+1)).service"
+   unit_file="$SYSTEMD_UNIT_DIR/$unit_name"
+   local tmp_config tmp_unit
+   tmp_config="$(mktemp "$CONFIG_DIR/.batch-$((i+1)).XXXXXX")" || { abort_batch_deployment "创建批次临时配置失败"; return 1; }
+   if ! generate_batch_config "$i" "$tmp_config"; then rm -f "$tmp_config"; abort_batch_deployment "生成第 $((i+1)) 批配置失败"; return 1; fi
+   chown root:"$group" "$tmp_config" && chmod 0640 "$tmp_config" || { rm -f "$tmp_config"; abort_batch_deployment "设置批次配置权限失败"; return 1; }
+   if ! "$XRAY_BIN" run -test -config "$tmp_config"; then rm -f "$tmp_config"; abort_batch_deployment "第 $((i+1)) 批 Xray 配置校验失败"; return 1; fi
+   tmp_unit="$(mktemp "$SYSTEMD_UNIT_DIR/.${SERVICE_PREFIX}$((i+1)).XXXXXX")" || { rm -f "$tmp_config"; abort_batch_deployment "创建 systemd 临时文件失败"; return 1; }
+   if ! cat > "$tmp_unit" <<UNIT
 [Unit]
-Description=XrayH IPv4 inbound to direct IPv6 egress
+Description=XrayH IPv6 batch $((i+1)) ($count egresses)
 Wants=network-online.target
 After=network-online.target
 [Service]
 Type=simple
 User=nobody
 Group=$group
-ExecStart=$XRAY_BIN run -config $CONFIG_FILE
+ExecStart=$XRAY_BIN run -config $config_file
 Restart=on-failure
 RestartSec=3
 UMask=0027
@@ -349,137 +523,60 @@ ReadWritePaths=$LOG_DIR
 [Install]
 WantedBy=multi-user.target
 UNIT
- then
-   rm -f "$temp" "$service_temp"
-   [[ -n "$service_backup" ]] && rm -f "$service_backup"
-   [[ -n "$backup" ]] && rm -f "$backup"
-   die "写入临时 systemd 服务文件失败；现有部署未改动"
-   return 1
+   then rm -f "$tmp_config" "$tmp_unit"; abort_batch_deployment "写入临时 systemd 服务文件失败"; return 1; fi
+   chmod 0644 "$tmp_unit" || { rm -f "$tmp_config" "$tmp_unit"; abort_batch_deployment "设置 systemd 服务文件权限失败"; return 1; }
+   staged_configs+=("$tmp_config|$config_file")
+   staged_units+=("$tmp_unit|$unit_file")
+   log "已生成批次 $((i+1))：$count 个 IPv6，端口 $first-$last"
+ done
+ # Install all validated configs and unit files before restarting any batch.
+ local item src dst
+ for item in "${staged_configs[@]}"; do src="${item%%|*}"; dst="${item#*|}"; mv -f "$src" "$dst" || { abort_batch_deployment "安装配置失败：$dst"; return 1; }; done
+ for item in "${staged_units[@]}"; do src="${item%%|*}"; dst="${item#*|}"; mv -f "$src" "$dst" || { abort_batch_deployment "安装服务文件失败：$dst"; return 1; }; done
+ systemctl daemon-reload || { abort_batch_deployment "systemd daemon-reload 失败"; return 1; }
+ # Stop the legacy singleton first because it owns the base port.
+ if systemctl is-active --quiet xrayH-ipv6.service; then
+   systemctl disable --now xrayH-ipv6.service || { abort_batch_deployment "无法停止旧版单实例服务，避免端口冲突"; return 1; }
  fi
- if ! chmod 0644 "$service_temp" || ! chown root:root "$service_temp"; then
-   rm -f "$temp" "$service_temp"
-   [[ -n "$service_backup" ]] && rm -f "$service_backup"
-   [[ -n "$backup" ]] && rm -f "$backup"
-   die "设置临时服务文件权限或所有权失败；现有配置未改动"
-   return 1
- fi
- if ! mv -f "$temp" "$CONFIG_FILE"; then
-   rm -f "$temp" "$service_temp"
-   [[ -n "$service_backup" ]] && rm -f "$service_backup"
-   [[ -n "$backup" ]] && rm -f "$backup"
-   die "替换配置文件失败；现有部署未改动"
-   return 1
- fi
- if ! mv -f "$service_temp" "$SERVICE_FILE"; then
-   local restore_failed=0
-   log "错误：替换服务文件失败，开始恢复配置文件"
-   if [[ -n "$backup" ]]; then
-     if ! cp -a "$backup" "$CONFIG_FILE"; then
-       log "严重错误：服务文件替换失败后恢复旧配置失败；备份保留在 $backup"
-       restore_failed=1
-     fi
-   elif ! rm -f "$CONFIG_FILE"; then
-     log "严重错误：首次部署服务文件替换失败后清理候选配置失败"
-     restore_failed=1
+ for ((i=0; i<batches; i++)); do
+   unit_name="${SERVICE_PREFIX}$((i+1)).service"
+   systemctl enable "$unit_name" || { abort_batch_deployment "启用服务失败：$unit_name"; return 1; }
+   systemctl restart "$unit_name" || { abort_batch_deployment "启动服务失败：$unit_name"; return 1; }
+   systemctl is-active --quiet "$unit_name" || { abort_batch_deployment "服务未进入 active：$unit_name"; return 1; }
+ done
+ if !  python3 - "$INBOUND_LISTEN_IPV4" "$INBOUND_PORT" "$total" <<\PY
+import socket,sys
+host,base,total=sys.argv[1],int(sys.argv[2]),int(sys.argv[3])
+for offset in range(total):
+    port=base+offset
+    try:
+        with socket.create_connection((host,port),timeout=2): pass
+    except OSError as exc:
+        print(f"监听检查失败 {host}:{port}: {exc}",file=sys.stderr); sys.exit(1)
+print(f"已验证全部 {total} 个 TCP 入站端口")
+PY
+ then abort_batch_deployment "批次监听验证失败"; return 1; fi
+ check_batch_egress || { abort_batch_deployment "批次出口验证失败"; return 1; }
+ # Remove obsolete managed batch units only after all desired units are active.
+ local old_unit old_index
+ shopt -s nullglob
+ for old_unit in "$SYSTEMD_UNIT_DIR"/${SERVICE_PREFIX}*.service; do
+   old_index="${old_unit##*${SERVICE_PREFIX}}"; old_index="${old_index%.service}"
+   [[ "$old_index" =~ ^[0-9]+$ ]] || continue
+   if (( old_index > batches )); then
+     systemctl disable --now "${SERVICE_PREFIX}${old_index}.service" >/dev/null 2>&1 || { abort_batch_deployment "停止废弃批次服务失败：${SERVICE_PREFIX}${old_index}.service"; return 1; }
+     rm -f "$old_unit" "$CONFIG_DIR/batch-${old_index}.json"
    fi
-   rm -f "$service_temp"
-   if (( restore_failed )); then
-     log "严重错误：部署未完成且回滚不完整；请人工核对配置文件和备份"
-     return 1
-   fi
-   [[ -n "$service_backup" ]] && rm -f "$service_backup"
-   [[ -n "$backup" ]] && rm -f "$backup"
-   log "服务文件替换失败；旧配置已恢复"
-   return 1
+ done
+ shopt -u nullglob
+ systemctl daemon-reload || { abort_batch_deployment "清理旧批次后 daemon-reload 失败"; return 1; }
+ # Disable the legacy single-instance unit after batch services are healthy.
+ if [[ -f "$SERVICE_FILE" ]]; then
+   rm -f "$SERVICE_FILE" "$CONFIG_FILE"
+   systemctl daemon-reload || { abort_batch_deployment "移除旧版服务后 daemon-reload 失败"; return 1; }
  fi
- # Roll back both files if any systemd operation fails; never leave a failed
- # candidate unit/config installed after daemon-reload, enable, or restart errors.
- rollback_deployment() {
-   local reason="$1" rollback_failed=0
-   log "部署失败（$reason），先停止候选服务，再恢复旧配置和服务文件"
-   if ! systemctl stop xrayH-ipv6.service; then
-     if systemctl is-active --quiet xrayH-ipv6.service; then
-       log "错误：无法停止候选服务，回滚状态不可信"
-       rollback_failed=1
-     fi
-   fi
-   if [[ -n "$backup" ]]; then
-     if ! cp -a "$backup" "$CONFIG_FILE"; then
-       log "错误：恢复旧配置失败：$CONFIG_FILE"
-       rollback_failed=1
-     fi
-   elif ! rm -f "$CONFIG_FILE"; then
-     log "错误：清理首次部署候选配置失败：$CONFIG_FILE"
-     rollback_failed=1
-   fi
-   if (( had_service )); then
-     if ! cp -a "$service_backup" "$SERVICE_FILE"; then
-       log "错误：恢复旧服务文件失败：$SERVICE_FILE"
-       rollback_failed=1
-     fi
-   else
-     if ! rm -f "$SERVICE_FILE"; then
-       log "错误：清理首次部署候选服务文件失败：$SERVICE_FILE"
-       rollback_failed=1
-     fi
-     if ! systemctl disable xrayH-ipv6.service >/dev/null 2>&1; then
-       log "警告：禁用首次部署候选服务失败；请检查 systemctl status xrayH-ipv6.service"
-       rollback_failed=1
-     fi
-   fi
-   if ! systemctl daemon-reload; then
-     log "警告：回滚后的 systemd daemon-reload 失败"
-     rollback_failed=1
-   fi
-   if (( had_service )); then
-     if (( had_enabled )); then
-       if ! systemctl enable xrayH-ipv6.service; then
-         log "警告：恢复旧服务的开机启用状态失败"
-         rollback_failed=1
-       fi
-     else
-       if ! systemctl disable xrayH-ipv6.service >/dev/null 2>&1; then
-         log "警告：恢复旧服务的禁用状态失败"
-         rollback_failed=1
-       fi
-     fi
-     if ! systemctl restart xrayH-ipv6.service || ! systemctl is-active --quiet xrayH-ipv6.service; then
-       log "警告：旧服务恢复启动或 active 状态验证失败，请检查 journalctl -u xrayH-ipv6.service"
-       rollback_failed=1
-     fi
-   fi
-   if (( rollback_failed )); then
-     log "严重错误：回滚不完整；请人工核对配置文件、服务文件及 systemd 状态"
-     [[ -n "$backup" ]] && log "旧配置备份保留在：$backup"
-     [[ -n "$service_backup" ]] && log "旧服务文件备份保留在：$service_backup"
-   else
-     [[ -n "$service_backup" ]] && rm -f "$service_backup"
-     log "回滚操作已完成；旧服务文件和配置已恢复"
-   fi
-   return 1
- }
- if ! systemctl daemon-reload; then
-   rollback_deployment "systemctl daemon-reload"
-   return 1
- fi
- if ! systemctl enable xrayH-ipv6.service; then
-   rollback_deployment "systemctl enable"
-   return 1
- fi
- if ! systemctl restart xrayH-ipv6.service || ! systemctl is-active --quiet xrayH-ipv6.service; then
-   rollback_deployment "服务重启或运行状态检查"
-   return 1
- fi
- if ! check_xray_listener; then
-   rollback_deployment "systemd active 但本地 TCP 监听不可用"
-   return 1
- fi
- if ! check_xray_egress; then
-   rollback_deployment "IPv6 代理端到端出口验证失败"
-   return 1
- fi
- [[ -n "$service_backup" ]] && rm -f "$service_backup"
- log "已配置：公网 IPv4 入站 $INBOUND_IPV4:$INBOUND_PORT（本地监听 $INBOUND_LISTEN_IPV4）；直连 IPv6 出站源地址 $EGRESS_IPV6（策略 ${EGRESS_STRATEGY:-ForceIPv6}）"
+ rm -rf "$backup_dir"
+ log "批量部署完成：$total 个 IPv6，$batches 个 Xray 进程，每进程最多 $IP_PER_PROCESS 个 IPv6"
 }
 
 prompt_and_run() {
@@ -500,7 +597,7 @@ prompt_and_run() {
  else
    die "IPv4 模式只支持 local/nat"; return 1
  fi
- read -r -p "本机公网 IPv6 出站源地址 [$EGRESS_IPV6]: " a; [[ -n "$a" ]] && EGRESS_IPV6="$a"
+ log "将自动扫描本机全部有效公网 IPv6；如需手动指定，请设置 EGRESS_IPV6S（逗号或空格分隔）"
  read -r -p "IPv6 策略 UseIPv6/ForceIPv6 (默认 ForceIPv6): " a; [[ -n "$a" ]] && EGRESS_STRATEGY="$a"
  read -r -p "入站协议 socks/http/vmess (默认 socks): " a; [[ -n "$a" ]] && INBOUND_PROTOCOL="$a"
  read -r -p "入站端口 (默认 21080): " a; [[ -n "$a" ]] && INBOUND_PORT="$a"
@@ -521,6 +618,7 @@ prompt_and_run() {
  write_config_and_restart
 }
 main() {
+ validate_ip_per_process || return 1
  if (( $# == 0 )); then prompt_and_run; return; fi
  case "$1" in
    --version|-v) echo "$SCRIPT_VERSION" ;;
@@ -530,6 +628,22 @@ main() {
        declare -p "$required" >/dev/null 2>&1 || { die "--generate-test 缺少环境变量：$required"; return 1; }
      done
      generate_config ;;
+   --generate-batch-test)
+     local tmp index batches
+     for required in INBOUND_PROTOCOL INBOUND_LISTEN_IPV4 INBOUND_PORT INBOUND_USER INBOUND_PASS INBOUND_UUID; do
+       declare -p "$required" >/dev/null 2>&1 || { die "--generate-batch-test 缺少环境变量：$required"; return 1; }
+     done
+     EGRESS_STRATEGY="${EGRESS_STRATEGY:-ForceIPv6}"; SOCKS_UDP_ENABLED="${SOCKS_UDP_ENABLED:-true}"
+     load_egress_ipv6s || return 1
+     validate_batch_port_range "${#EGRESS_IPV6_LIST[@]}" || return 1
+     batches="$(batch_count "${#EGRESS_IPV6_LIST[@]}")"
+     for ((index=0; index<batches; index++)); do
+       tmp="$(mktemp)" || return 1
+       generate_batch_config "$index" "$tmp" || { rm -f "$tmp"; return 1; }
+       printf '=== batch %s ===\n' "$((index+1))"
+       cat "$tmp"; rm -f "$tmp"
+     done
+     ;;
    --help|-h) echo "用法：$0 [--version|--generate-test|--help]；公网 IPv4 入站，Xray 直接经本机 IPv6 出站" ;;
    *) die "未知参数：$1"; return 1 ;;
  esac
