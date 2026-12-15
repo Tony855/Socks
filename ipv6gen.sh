@@ -236,7 +236,7 @@ def cmd_dns(a):
     if a.clear:
         nameservers["addresses"] = [
             value for value in current
-            if ipaddress.ip_address(str(value)).version == 4
+            if ipaddress.ip_address(str(value)).version != a.family
         ]
     else:
         requested = []
@@ -245,10 +245,11 @@ def cmd_dns(a):
         for value in requested:
             try:
                 parsed = ipaddress.ip_address(value)
-                if parsed.version != 6:
+                if parsed.version != a.family:
                     raise ValueError()
             except ValueError:
-                raise SystemExit(f"无效 IPv6 DNS 地址: {value}")
+                family_name = "IPv4" if a.family == 4 else "IPv6"
+                raise SystemExit(f"无效 {family_name} DNS 地址: {value}")
             identity = str(parsed)
             if identity not in seen:
                 current.append(value)
@@ -298,6 +299,7 @@ def main():
     d.add_argument("--file", required=True)
     d.add_argument("--key", required=True)
     d.add_argument("--dns", nargs="*", default=[])
+    d.add_argument("--family", type=int, choices=[4, 6], default=6)
     d.add_argument("--clear", action="store_true")
     e = sub.add_parser("export")
     e.add_argument("--iface", required=True)
@@ -496,10 +498,12 @@ apply_config() {
 set_ipv6_dns() {
   refresh_info || return 1
   local input bak
+  local default_dns="2001:4860:4860::8888 2606:4700:4700::1111"
   echo "请输入 IPv6 DNS 地址（可用空格或逗号分隔多个地址）。"
-  echo "输入 none 清除 IPv6 DNS；直接回车取消。"
-  read -rp "IPv6 DNS: " input || return 0
-  [[ -z "$input" ]] && { echo "已取消"; return 0; }
+  echo "默认 DNS：$default_dns"
+  echo "直接回车使用默认 DNS；输入 none 清除 IPv6 DNS。"
+  read -rp "IPv6 DNS [默认]: " input || return 0
+  [[ -z "$input" ]] && input=$default_dns
   confirm "更新 $NETPLAN_FILE 中 $ETH_KEY 的 IPv6 DNS，并保留现有 IPv4 DNS？" || { echo "已取消"; return 0; }
   bak="$NETPLAN_FILE.bak.$(date +%Y%m%d%H%M%S)"
   cp -a "$NETPLAN_FILE" "$bak"
@@ -527,6 +531,45 @@ set_ipv6_dns() {
     return 1
   fi
   echo "IPv6 DNS 已写入并由 Netplan 应用；原 IPv4 DNS 保留。"
+  echo "提示：应用成功不等于上游 DNS 可达，可用 resolvectl status $IFACE 检查当前解析器。"
+}
+
+set_ipv4_dns() {
+  refresh_info || return 1
+  local input bak
+  local default_dns="8.8.8.8 1.1.1.1"
+  echo "请输入 IPv4 DNS 地址（可用空格或逗号分隔多个地址）。"
+  echo "默认 DNS：$default_dns"
+  echo "直接回车使用默认 DNS；输入 none 清除 IPv4 DNS。"
+  read -rp "IPv4 DNS [默认]: " input || return 0
+  [[ -z "$input" ]] && input=$default_dns
+  confirm "更新 $NETPLAN_FILE 中 $ETH_KEY 的 IPv4 DNS，并保留现有 IPv6 DNS？" || { echo "已取消"; return 0; }
+  bak="$NETPLAN_FILE.bak.$(date +%Y%m%d%H%M%S)"
+  cp -a "$NETPLAN_FILE" "$bak"
+  if [[ "$input" == none || "$input" == NONE ]]; then
+    py dns --file "$NETPLAN_FILE" --key "$ETH_KEY" --family 4 --clear
+  else
+    py dns --file "$NETPLAN_FILE" --key "$ETH_KEY" --family 4 --dns "$input"
+  fi || { cp -a "$bak" "$NETPLAN_FILE"; return 1; }
+  if ! netplan generate; then
+    cp -a "$bak" "$NETPLAN_FILE"
+    echo "Netplan 校验失败，已恢复备份" >&2
+    return 1
+  fi
+  if ! netplan apply; then
+    echo "Netplan 应用失败，正在恢复原配置" >&2
+    cp -a "$bak" "$NETPLAN_FILE"
+    if netplan generate; then
+      if ! netplan apply; then
+        echo "警告：原配置文件已恢复，但重新应用失败，请检查 DNS/网络状态" >&2
+      fi
+    else
+      echo "严重：原配置文件已恢复，但 netplan generate 仍失败" >&2
+    fi
+    echo "未重启网卡" >&2
+    return 1
+  fi
+  echo "IPv4 DNS 已写入并由 Netplan 应用；原 IPv6 DNS 保留。"
   echo "提示：应用成功不等于上游 DNS 可达，可用 resolvectl status $IFACE 检查当前解析器。"
 }
 
@@ -623,6 +666,7 @@ menu() {
     echo " 6) 从备份恢复"
     echo " 7) 检测所有 IPv6 地址的连通性"
     echo " 8) 配置 IPv6 DNS"
+    echo " 9) 配置 IPv4 DNS"
     echo " 0) 退出"
     read -rp "请选择: " c || exit 0
     case $c in
@@ -634,6 +678,7 @@ menu() {
       6) run restore_backup ;;
       7) run check_all ;;
       8) run set_ipv6_dns ;;
+      9) run set_ipv4_dns ;;
       0) exit 0 ;;
       *) echo "无效选择" ;;
     esac
