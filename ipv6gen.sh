@@ -52,7 +52,7 @@ EOF
 TMPPY=$(mktemp /tmp/ipv6gen.XXXXXX.py)
 trap 'rm -f "$TMPPY"' EXIT
 cat > "$TMPPY" <<'PY'
-import argparse, glob, ipaddress, os, secrets, subprocess, sys, yaml
+import argparse, glob, ipaddress, os, secrets, stat, subprocess, sys, tempfile, yaml
 
 def load(path):
     with open(path) as f:
@@ -79,37 +79,102 @@ def cmd_find(a):
     sys.exit(f"在 netplan 配置中未找到网卡 {a.iface}")
 
 def live_used(iface):
-    out = subprocess.run(["ip", "-6", "-o", "addr", "show", "dev", iface],
-                         capture_output=True, text=True).stdout
-    return {ipaddress.ip_interface(l.split()[3]).ip for l in out.splitlines()}
+    result = subprocess.run(
+        ["ip", "-6", "-o", "addr", "show", "dev", iface],
+        capture_output=True, text=True, check=True
+    )
+    used = set()
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if len(fields) < 4:
+            continue
+        try:
+            used.add(ipaddress.ip_interface(fields[3]).ip)
+        except ValueError:
+            continue
+    return used
 
 def cmd_gen(a):
+    if not 1 <= a.plen <= 127:
+        raise SystemExit("前缀长度必须在 1 到 127 之间；/128 不存在可随机生成的主机位")
+    if a.count < 1 or a.count > 10000:
+        raise SystemExit("生成数量必须在 1 到 10000 之间")
+
     net = ipaddress.IPv6Network(f"{a.cur.split('/')[0]}/{a.plen}", strict=False)
     host_bits = 128 - a.plen
     eth = load(a.file)["network"]["ethernets"][a.key]
     used = live_used(a.iface)
-    used |= {ipaddress.ip_interface(x).ip for x in (eth.get("addresses") or [])}
+    for value in (eth.get("addresses") or []):
+        try:
+            used.add(ipaddress.ip_interface(value).ip)
+        except (ValueError, TypeError):
+            raise SystemExit(f"netplan 中存在无效地址: {value!r}")
+
+    # RFC 6164 的 /127 点到点链路两端均可使用；其他前缀跳过全零主机位。
+    first_host = 0 if a.plen == 127 else 1
+    host_limit = 1 << host_bits
+    available = host_limit - first_host
+    used_in_net = {
+        int(addr) - int(net.network_address)
+        for addr in used
+        if addr in net and first_host <= int(addr) - int(net.network_address) < host_limit
+    }
+    available -= len(used_in_net)
+    if a.count > available:
+        raise SystemExit(
+            f"地址数量超出可用范围：请求 {a.count} 个，当前前缀最多还可生成 {available} 个"
+        )
+
     new = []
-    while len(new) < a.count:
-        host = secrets.randbits(host_bits)
-        if host == 0:          # 跳过全 0 主机位（子网路由器任播地址）
-            continue
+    attempts = 0
+    max_attempts = max(1000, a.count * 100)
+    while len(new) < a.count and attempts < max_attempts:
+        attempts += 1
+        host = secrets.randbelow(host_limit - first_host) + first_host
         addr = net.network_address + host
         if addr in used:
             continue
         used.add(addr)
         new.append(f"{addr}/{a.plen}")
+
+    if len(new) != a.count:
+        raise SystemExit("随机地址生成未能在安全尝试次数内完成，请减少数量或检查前缀")
     print("\n".join(new))
+
+def atomic_dump(path, content):
+    directory = os.path.dirname(os.path.abspath(path))
+    mode = stat.S_IMODE(os.stat(path).st_mode) if os.path.exists(path) else 0o600
+    fd, temp_path = tempfile.mkstemp(prefix=".ipv6gen.", suffix=".tmp", dir=directory)
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp_path, path)
+        dir_fd = os.open(directory, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    except BaseException:
+        try:
+            os.unlink(temp_path)
+        except FileNotFoundError:
+            pass
+        raise
 
 def cmd_write(a):
     doc = load(a.file)
-    eth = doc["network"]["ethernets"][a.key]
+    try:
+        eth = doc["network"]["ethernets"][a.key]
+    except (KeyError, TypeError):
+        raise SystemExit(f"netplan 配置中不存在网卡条目: {a.key}")
     addrs = list(eth.get("addresses") or [])
     if a.mode == "overwrite":
         addrs = [x for x in addrs if ipaddress.ip_interface(x).version == 4]
     eth["addresses"] = addrs + a.addrs
-    with open(a.file, "w") as f:       # 原地写入，保留文件权限
-        f.write(dump(doc))
+    atomic_dump(a.file, dump(doc))
 
 def cmd_export(a):
     eth = load(a.file)["network"]["ethernets"].get(a.key) or {}
@@ -122,8 +187,7 @@ def cmd_export(a):
     doc = {"network": {"version": 2, "ethernets": {a.key: entry}}}
     header = ("# 由 IPv6 工具导出的独立配置（未应用）。\n"
               "# 仅包含新地址；不要与主配置同时放在 /etc/netplan 下，否则地址会重复。\n")
-    with open(a.out, "w") as f:
-        f.write(header + dump(doc))
+    atomic_dump(a.out, header + dump(doc))
     os.chmod(a.out, 0o600)
 
 def main():
@@ -230,33 +294,33 @@ verify() {
   local -a missing=()
   total=$(grep -c . <<< "$want" || true)
   for i in $(seq 1 30); do
-    sleep 2
-    live=$(ip -6 addr show dev "$IFACE")
+    live=$(ip -6 -o addr show dev "$IFACE" scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 || true)
     ok=0
     while read -r a; do
       [[ -z $a ]] && continue
-      grep -qF "${a%/*}" <<< "$live" && ok=$((ok+1))
+      grep -Fxq -- "${a%/*}" <<< "$live" && ok=$((ok+1))
     done <<< "$want"
     echo "  等待地址生效... $ok / $total"
     (( ok == total )) && break
+    sleep 2
   done
   echo "  最终生效: $ok / $total"
   while read -r a; do
     [[ -z $a ]] && continue
-    grep -qF "${a%/*}" <<< "$live" || missing+=("$a")
+    grep -Fxq -- "${a%/*}" <<< "$live" || missing+=("$a")
   done <<< "$want"
   if (( ${#missing[@]} > 0 )); then
     echo "  未生效地址 ${#missing[@]} 个（前 10 个）:" >&2
-    printf '    %s\n' "${missing[@]:0:10}" >&2
+    printf '    %s\\n' "${missing[@]:0:10}" >&2
+    return 1
   fi
+  return 0
 }
 
-# 单个地址检测：以该地址为源地址，ping 目标；ping 不通则用 HTTP 兜底
+# 单个地址检测：仅报告 ICMPv6 回显可达性，不把 HTTP 服务响应混作网络连通性。
 check_one() {
   local src=${1%/*}
   if ping -6 -c 2 -W 2 -I "$src" "$TARGET" >/dev/null 2>&1; then
-    echo "OK $src"
-  elif curl -6 -s -o /dev/null --max-time 5 --interface "$src" "http://[$TARGET]/" 2>/dev/null; then
     echo "OK $src"
   else
     echo "FAIL $src"
@@ -271,7 +335,7 @@ check_connectivity() {
   tmp=$(mktemp)
   export -f check_one
   export TARGET
-  echo "连通性检测（目标 $TARGET，并发 $JOBS，共 $(grep -c . <<< "$list") 个）..."
+  echo "ICMPv6 可达性检测（目标 $TARGET，并发 $JOBS，共 $(grep -c . <<< "$list") 个；目标可能禁 ping）..."
   printf '%s\n' "$list" | xargs -P "$JOBS" -I{} bash -c 'check_one "$1"' _ {} > "$tmp" || true
   ok=$(grep -c '^OK ' "$tmp" || true)
   fail=$(grep -c '^FAIL ' "$tmp" || true)
@@ -281,6 +345,7 @@ check_connectivity() {
     grep '^FAIL ' "$tmp" | head -n 20 | sed 's/^FAIL /    /'
   fi
   rm -f "$tmp"
+  (( fail == 0 ))
 }
 
 # 检测网卡上所有全局 IPv6 地址
@@ -323,7 +388,16 @@ apply_config() {
     echo "netplan 校验失败，已恢复备份" >&2
     return 1
   fi
-  netplan apply
+  if ! netplan apply; then
+    echo "netplan apply 失败，正在恢复原配置" >&2
+    cp -a "$bak" "$NETPLAN_FILE"
+    if netplan generate; then
+      netplan apply || echo "警告：原配置已恢复，但重新应用失败，请检查网络状态" >&2
+    else
+      echo "严重：原配置已恢复，但 netplan generate 仍失败" >&2
+    fi
+    return 1
+  fi
   echo "netplan 已应用"
 
   if (( RESTART_NIC )); then restart_nic; fi
