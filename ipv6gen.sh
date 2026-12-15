@@ -52,159 +52,257 @@ EOF
 TMPPY=$(mktemp /tmp/ipv6gen.XXXXXX.py)
 trap 'rm -f "$TMPPY"' EXIT
 cat > "$TMPPY" <<'PY'
-import argparse, glob, ipaddress, os, secrets, stat, subprocess, sys, tempfile, yaml
+import argparse, glob, ipaddress, os, secrets, subprocess, sys, yaml
+
+class UniqueKeyLoader(yaml.SafeLoader):
+    """Reject duplicate mapping keys instead of silently keeping the last value."""
+
+def _construct_unique_mapping(loader, node, deep=False):
+    mapping = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        try:
+            duplicate = key in mapping
+        except TypeError as exc:
+            raise ValueError("YAML mapping key must be hashable") from exc
+        if duplicate:
+            raise ValueError(f"YAML 中存在重复键：{key!r}")
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+UniqueKeyLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+    _construct_unique_mapping,
+)
 
 def load(path):
     with open(path) as f:
-        return yaml.safe_load(f) or {}
+        doc = yaml.load(f, Loader=UniqueKeyLoader)
+    if not isinstance(doc, dict):
+        raise ValueError("YAML 根节点必须是映射")
+    network = doc.get("network")
+    if not isinstance(network, dict):
+        raise ValueError("network 节点必须存在且为映射")
+    for section in ("ethernets", "bridges", "bonds", "vlans", "tunnels", "wifis"):
+        devices = network.get(section, {})
+        if not isinstance(devices, dict):
+            raise ValueError(f"{section} 节点必须是映射")
+        for name, cfg in devices.items():
+            if not isinstance(name, str) or not name:
+                raise ValueError(f"{section} 设备名称必须是非空字符串")
+            if not isinstance(cfg, dict):
+                raise ValueError(f"{section}.{name} 配置必须是映射")
+            match = cfg.get("match", {})
+            if match is None:
+                match = {}
+            if not isinstance(match, dict):
+                raise ValueError(f"{section}.{name}.match 必须是映射")
+            macaddress = match.get("macaddress")
+            if macaddress is not None and not isinstance(macaddress, str):
+                raise ValueError(f"{section}.{name}.match.macaddress 必须是字符串")
+            set_name = cfg.get("set-name")
+            if set_name is not None and not isinstance(set_name, str):
+                raise ValueError(f"{section}.{name}.set-name 必须是字符串")
+            if "addresses" not in cfg:
+                continue
+            addresses = cfg["addresses"]
+            if not isinstance(addresses, list):
+                raise ValueError(f"{section}.{name}.addresses 必须是列表")
+            for value in addresses:
+                if not isinstance(value, str):
+                    raise ValueError(f"{section}.{name}.addresses 包含非字符串地址：{value!r}")
+                try:
+                    ipaddress.ip_interface(value)
+                except ValueError as exc:
+                    raise ValueError(f"{section}.{name}.addresses 包含无效地址 {value!r}") from exc
+    return doc
+
+def ethernet_entry(doc, key, path):
+    """Return a validated Ethernet entry or a clear configuration error."""
+    network = doc.get("network")
+    ethernets = network.get("ethernets") if isinstance(network, dict) else None
+    if not isinstance(ethernets, dict):
+        raise ValueError(f"{path}: network.ethernets 必须是映射")
+    entry = ethernets.get(key)
+    if not isinstance(entry, dict):
+        raise ValueError(f"{path}: 未找到有效的 Ethernet 条目 {key!r}")
+    return entry
+
+def available_count(net, used):
+    # RFC 6164 permits both addresses in a /127 point-to-point subnet.
+    reserved = 0 if net.prefixlen == 127 else 1
+    occupied = sum(1 for addr in used if addr in net and not (reserved and addr == net.network_address))
+    return max(0, net.num_addresses - reserved - occupied)
 
 def dump(doc):
     return yaml.safe_dump(doc, default_flow_style=False, sort_keys=False)
 
 def cmd_find(a):
-    # Netplan accepts both .yaml and .yml. Scan all files unless explicitly pinned.
-    files = [a.file] if a.file else sorted(
-        set(glob.glob("/etc/netplan/*.yaml") + glob.glob("/etc/netplan/*.yml"))
-    )
+    files = [a.file] if a.file else sorted(glob.glob("/etc/netplan/*.yaml") + glob.glob("/etc/netplan/*.yml"))
     matches = []
     for path in files:
         try:
             doc = load(path)
             if not isinstance(doc, dict):
-                continue
+                raise ValueError("YAML 根节点必须是映射")
             network = doc.get("network") or {}
             if not isinstance(network, dict):
-                continue
+                raise ValueError("network 节点必须是映射")
             eths = network.get("ethernets") or {}
             if not isinstance(eths, dict):
-                continue
+                raise ValueError("ethernets 节点必须是映射")
             for key, cfg in eths.items():
                 if not isinstance(cfg, dict):
-                    continue
-                match = cfg.get("match") or {}
-                if not isinstance(match, dict):
-                    match = {}
-                mac = str(match.get("macaddress") or "").lower()
-                set_name = str(cfg.get("set-name") or "")
-                # Prefer exact Netplan ID / set-name, then a MAC match.
-                score = 3 if key == a.iface else 2 if set_name == a.iface else 1 if a.mac and mac == a.mac.lower() else 0
-                if score:
-                    matches.append((score, path, str(key)))
-        except (OSError, ValueError, TypeError):
-            continue
+                    raise ValueError(f"网卡条目 {key} 必须是映射")
+                m = ((cfg.get("match") or {}).get("macaddress") or "").lower()
+                if key == a.iface or cfg.get("set-name") == a.iface or (a.mac and m == a.mac.lower()):
+                    matches.append((path, key))
+        except Exception as exc:
+            raise ValueError(f"无法读取 Netplan 文件 {path}：{exc}") from exc
+    if len(matches) > 1:
+        raise ValueError(f"网卡 {a.iface} 在多个 Netplan 条目中定义：{matches}；请先合并配置")
+    if matches:
+        print(matches[0][0])
+        print(matches[0][1])
+        return
+    sys.exit(f"在 netplan 配置中未找到网卡 {a.iface}")
 
-    if not matches:
-        sys.exit(
-            f"未找到与系统网卡 {a.iface}（MAC: {a.mac or '未知'}）匹配的 Netplan ethernets 条目。"
-            "请检查 /etc/netplan/*.yaml 和 *.yml，或使用 -f 指定正确配置文件。"
-        )
-    matches.sort(key=lambda item: (-item[0], item[1], item[2]))
-    best_score = matches[0][0]
-    best = {(path, key) for score, path, key in matches if score == best_score}
-    if len(best) != 1:
-        choices = "；".join(f"{path}: {key}" for path, key in sorted(best))
-        sys.exit(f"发现多个同等级 Netplan 匹配项，拒绝自动选择：{choices}。请使用 -f 指定配置文件。")
-    path, key = next(iter(best))
-    print(path)
-    print(key)
-
-def live_used(iface):
-    result = subprocess.run(
-        ["ip", "-6", "-o", "addr", "show", "dev", iface],
-        capture_output=True, text=True, check=True
-    )
+def parse_live_addresses(output):
     used = set()
-    for line in result.stdout.splitlines():
+    for line_number, line in enumerate(output.splitlines(), 1):
         fields = line.split()
-        if len(fields) < 4:
+        if not fields:
             continue
+        if len(fields) < 4:
+            raise ValueError(f"ip 地址清单第 {line_number} 行格式异常：{line!r}")
         try:
             used.add(ipaddress.ip_interface(fields[3]).ip)
-        except ValueError:
-            continue
+        except ValueError as exc:
+            raise ValueError(f"ip 地址清单第 {line_number} 行包含无效地址：{fields[3]!r}") from exc
     return used
+
+def live_used(iface):
+    out = subprocess.run(["ip", "-6", "-o", "addr", "show", "dev", iface],
+                         capture_output=True, text=True, check=True).stdout
+    return parse_live_addresses(out)
+
+def cmd_check_overwrite(a):
+    target_dir = os.path.dirname(os.path.abspath(a.file))
+    files = sorted(set(glob.glob("/etc/netplan/*.yaml") + glob.glob("/etc/netplan/*.yml") +
+                        glob.glob(os.path.join(target_dir, "*.yaml")) + glob.glob(os.path.join(target_dir, "*.yml")) + [a.file]))
+    target_real = os.path.realpath(a.file)
+    sections = ("ethernets", "bridges", "bonds", "vlans", "tunnels", "wifis")
+    for path in files:
+        doc = load(path)
+        network = doc["network"]
+        for section in sections:
+            devices = network.get(section, {})
+            for key, cfg in devices.items():
+                match = cfg.get("match", {})
+                if not isinstance(match, dict):
+                    raise ValueError(f"{path}: {section}.{key}.match 必须是映射")
+                mac_value = match.get("macaddress", "")
+                if mac_value is not None and not isinstance(mac_value, str):
+                    raise ValueError(f"{path}: {section}.{key}.match.macaddress 必须是字符串")
+                set_name = cfg.get("set-name")
+                if set_name is not None and not isinstance(set_name, str):
+                    raise ValueError(f"{path}: {section}.{key}.set-name 必须是字符串")
+                mac = (mac_value or "").lower()
+                name = set_name or key
+                same_interface = name == a.iface or (a.mac and mac == a.mac.lower())
+                if same_interface and os.path.realpath(path) != target_real:
+                    raise ValueError(
+                        f"网卡 {a.iface} 同时定义在多个 Netplan 文件或设备类型中（发现 {path} 的 {section}.{key}）；"
+                        "为避免只覆盖部分配置，已拒绝 overwrite"
+                    )
 
 def cmd_gen(a):
     if not 1 <= a.plen <= 127:
-        raise SystemExit("前缀长度必须在 1 到 127 之间；/128 不存在可随机生成的主机位")
-    if a.count < 1 or a.count > 10000:
-        raise SystemExit("生成数量必须在 1 到 10000 之间")
-
+        raise ValueError("前缀长度必须在 1..127 之间")
+    if not 1 <= a.count <= 4096:
+        raise ValueError("生成数量必须在 1..4096 之间")
     net = ipaddress.IPv6Network(f"{a.cur.split('/')[0]}/{a.plen}", strict=False)
-    host_bits = 128 - a.plen
-    eth = load(a.file)["network"]["ethernets"][a.key]
-    used = live_used(a.iface)
-    for value in (eth.get("addresses") or []):
+    used = set(live_used(a.iface))
+    out = subprocess.run(["ip", "-6", "-o", "addr", "show"], capture_output=True, text=True, check=True)
+    used.update(parse_live_addresses(out.stdout))
+    netplan_files = sorted(set(glob.glob("/etc/netplan/*.yaml") + glob.glob("/etc/netplan/*.yml")))
+    for path in netplan_files:
         try:
-            used.add(ipaddress.ip_interface(value).ip)
-        except (ValueError, TypeError):
-            raise SystemExit(f"netplan 中存在无效地址: {value!r}")
-
-    # RFC 6164 的 /127 点到点链路两端均可使用；其他前缀跳过全零主机位。
-    first_host = 0 if a.plen == 127 else 1
-    host_limit = 1 << host_bits
-    available = host_limit - first_host
-    used_in_net = {
-        int(addr) - int(net.network_address)
-        for addr in used
-        if addr in net and first_host <= int(addr) - int(net.network_address) < host_limit
-    }
-    available -= len(used_in_net)
+            doc = load(path)
+            if not isinstance(doc, dict): raise ValueError("YAML 根节点必须是映射")
+            network = doc.get("network") or {}
+            if not isinstance(network, dict): raise ValueError("network 节点格式错误")
+            ethernets = network.get("ethernets") or {}
+            if not isinstance(ethernets, dict): raise ValueError("ethernets 节点格式错误")
+            for section in ("ethernets", "bridges", "bonds", "vlans", "tunnels", "wifis"):
+                devices = network.get(section) or {}
+                if not isinstance(devices, dict): raise ValueError(f"{section} 节点格式错误：{path}")
+                for cfg in devices.values():
+                    if not isinstance(cfg, dict): raise ValueError(f"网卡配置格式错误：{path}")
+                    for value in (cfg.get("addresses") or []):
+                        try: used.add(ipaddress.ip_interface(value).ip)
+                        except ValueError as exc: raise ValueError(f"无效地址 {value!r}：{path}") from exc
+        except Exception as exc:
+            raise ValueError(f"无法安全检查 Netplan 文件 {path}：{exc}") from exc
+    eth = ethernet_entry(load(a.file), a.key, a.file)
+    for value in (eth.get("addresses") or []):
+        used.add(ipaddress.ip_interface(value).ip)
+    available = available_count(net, used)
     if a.count > available:
-        raise SystemExit(
-            f"地址数量超出可用范围：请求 {a.count} 个，当前前缀最多还可生成 {available} 个"
-        )
-
-    new = []
-    attempts = 0
+        raise ValueError(f"前缀 {net} 剩余可用地址不足，最多约 {max(0, available)} 个")
+    new, attempts = [], 0
     max_attempts = max(1000, a.count * 100)
     while len(new) < a.count and attempts < max_attempts:
         attempts += 1
-        host = secrets.randbelow(host_limit - first_host) + first_host
+        host = secrets.randbits(128 - a.plen)
+        if host == 0 and net.prefixlen != 127: continue
         addr = net.network_address + host
-        if addr in used:
-            continue
+        if addr in used: continue
         used.add(addr)
         new.append(f"{addr}/{a.plen}")
-
     if len(new) != a.count:
-        raise SystemExit("随机地址生成未能在安全尝试次数内完成，请减少数量或检查前缀")
+        raise ValueError(f"地址空间不足或冲突过多，仅生成 {len(new)}/{a.count} 个")
     print("\n".join(new))
 
-def atomic_dump(path, content):
-    directory = os.path.dirname(os.path.abspath(path))
-    mode = stat.S_IMODE(os.stat(path).st_mode) if os.path.exists(path) else 0o600
-    fd, temp_path = tempfile.mkstemp(prefix=".ipv6gen.", suffix=".tmp", dir=directory)
+def atomic_write(path, content):
+    import tempfile
+    if os.path.islink(path):
+        raise ValueError(f"拒绝原子替换符号链接：{path}")
+    st = os.lstat(path)
+    import stat
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"拒绝替换非普通文件：{path}")
+    fd, tmp = tempfile.mkstemp(prefix=".ipv6gen.", suffix=".tmp", dir=os.path.dirname(os.path.abspath(path)))
     try:
-        os.fchmod(fd, mode)
-        with os.fdopen(fd, "w") as stream:
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temp_path, path)
-        dir_fd = os.open(directory, os.O_RDONLY)
-        try:
-            os.fsync(dir_fd)
-        finally:
-            os.close(dir_fd)
-    except BaseException:
-        try:
-            os.unlink(temp_path)
-        except FileNotFoundError:
-            pass
-        raise
+        with os.fdopen(fd, "w") as f:
+            f.write(content); f.flush(); os.fsync(f.fileno())
+        try: os.chown(tmp, st.st_uid, st.st_gid)
+        except PermissionError:
+            if os.stat(tmp).st_uid != st.st_uid:
+                raise
+        os.chmod(tmp, st.st_mode & 0o7777)
+        os.replace(tmp, path)
+        dfd = os.open(os.path.dirname(os.path.abspath(path)), os.O_DIRECTORY)
+        try: os.fsync(dfd)
+        finally: os.close(dfd)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
 
 def cmd_write(a):
     doc = load(a.file)
-    try:
-        eth = doc["network"]["ethernets"][a.key]
-    except (KeyError, TypeError):
-        raise SystemExit(f"netplan 配置中不存在网卡条目: {a.key}")
+    eth = ethernet_entry(doc, a.key, a.file)
     addrs = list(eth.get("addresses") or [])
     if a.mode == "overwrite":
         addrs = [x for x in addrs if ipaddress.ip_interface(x).version == 4]
-    eth["addresses"] = addrs + a.addrs
-    atomic_dump(a.file, dump(doc))
+    merged, seen = [], set()
+    for value in addrs + a.addrs:
+        parsed = ipaddress.ip_interface(value)
+        if value in a.addrs and parsed.version != 6: raise ValueError(f"不是 IPv6 地址：{value}")
+        if str(parsed) not in seen: seen.add(str(parsed)); merged.append(str(parsed))
+    eth["addresses"] = merged
+    content = dump(doc)
+    yaml.safe_load(content)
+    atomic_write(a.file, content)
 
 def cmd_dns(a):
     doc = load(a.file)
@@ -255,22 +353,27 @@ def cmd_dns(a):
                 current.append(value)
                 seen.add(identity)
         nameservers["addresses"] = current
-    atomic_dump(a.file, dump(doc))
+    atomic_write(a.file, dump(doc))
 
 
 def cmd_export(a):
-    eth = load(a.file)["network"]["ethernets"].get(a.key) or {}
-    mac = a.mac or (eth.get("match") or {}).get("macaddress")
-    entry = {}
-    if mac:
-        entry["match"] = {"macaddress": mac}
-        entry["set-name"] = a.iface
-    entry["addresses"] = a.addrs
-    doc = {"network": {"version": 2, "ethernets": {a.key: entry}}}
-    header = ("# 由 IPv6 工具导出的独立配置（未应用）。\n"
-              "# 仅包含新地址；不要与主配置同时放在 /etc/netplan 下，否则地址会重复。\n")
-    atomic_dump(a.out, header + dump(doc))
-    os.chmod(a.out, 0o600)
+    # 不绑定源机器 MAC，避免复制到另一台机器后网卡无法匹配。
+    entry = {"addresses": [str(ipaddress.ip_interface(x)) for x in a.addrs]}
+    doc = {"network": {"version": 2, "ethernets": {a.iface: entry}}}
+    header = ("# IPv6 地址配置片段（未应用）。\n"
+              "# 请确认目标机器网卡名称，并检查与现有 Netplan 配置的合并结果。\n")
+    import tempfile
+    out_dir = os.path.dirname(os.path.abspath(a.out))
+    os.makedirs(out_dir, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".ipv6gen.", dir=out_dir)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(header + dump(doc)); f.flush(); os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        # link() 在目标已存在时原子失败，避免覆盖用户文件或跟随符号链接。
+        os.link(tmp, a.out)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
 
 def main():
     p = argparse.ArgumentParser()
@@ -280,6 +383,12 @@ def main():
     f.add_argument("--iface", required=True)
     f.add_argument("--mac", default="")
     f.add_argument("--file", default="")
+
+    o = sub.add_parser("check-overwrite")
+    o.add_argument("--file", required=True)
+    o.add_argument("--key", required=True)
+    o.add_argument("--iface", required=True)
+    o.add_argument("--mac", default="")
 
     g = sub.add_parser("gen")
     g.add_argument("--iface", required=True)
@@ -310,7 +419,7 @@ def main():
     e.add_argument("--addrs", nargs="+", required=True)
 
     a = p.parse_args()
-    {"find": cmd_find, "gen": cmd_gen, "write": cmd_write, "dns": cmd_dns, "export": cmd_export}[a.cmd](a)
+    {"find": cmd_find, "check-overwrite": cmd_check_overwrite, "gen": cmd_gen, "write": cmd_write, "dns": cmd_dns, "export": cmd_export}[a.cmd](a)
 
 main()
 PY
