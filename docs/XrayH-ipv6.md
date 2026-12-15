@@ -120,7 +120,7 @@ xray run -config client.json
 curl --fail --show-error --proxy socks5h://127.0.0.1:10808 https://api64.ipify.org
 ```
 
-返回值必须是服务端配置的 `EGRESS_IPV6`，且必须是 IPv6 地址。若返回其他地址、连接失败或认证失败，VMess 端到端验证不通过。再检查 IPv4-only 目标在 `ForceIPv6` 下不能经此代理成功：
+返回值必须是端口 `21080` 对应的第一条 `EGRESS_IPV6S` 地址，且必须是 IPv6 地址。若返回其他地址、连接失败或认证失败，VMess 端到端验证不通过。再检查 IPv4-only 目标在 `ForceIPv6` 下不能经此代理成功：
 
 ```bash
 curl --fail --max-time 10 --proxy socks5h://127.0.0.1:10808 https://ipv4.icanhazip.com
