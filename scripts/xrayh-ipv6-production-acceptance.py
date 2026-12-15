@@ -118,20 +118,26 @@ def main():
         check(False, f"cannot inspect local IPv6 addresses: {exc}")
 
     try:
-        result = run(["ss", "-H", "-lnt"])
-        if result.returncode:
-            raise RuntimeError(result.stderr.strip() or "ss command failed")
-        listening = set()
-        for line in result.stdout.splitlines():
-            fields = line.split()
-            if len(fields) < 4:
-                continue
-            match = re.search(r":(\d+)$", fields[3])
-            if match:
-                listening.add(int(match.group(1)))
+        tcp_result = run(["ss", "-H", "-lnt"])
+        udp_result = run(["ss", "-H", "-lnu"])
+        if tcp_result.returncode or udp_result.returncode:
+            raise RuntimeError(tcp_result.stderr.strip() or udp_result.stderr.strip() or "ss command failed")
+        def listener_ports(output):
+            ports = set()
+            for line in output.splitlines():
+                fields = line.split()
+                if len(fields) < 4:
+                    continue
+                match = re.search(r":(\\d+)$", fields[3])
+                if match:
+                    ports.add(int(match.group(1)))
+            return ports
+        listening = listener_ports(tcp_result.stdout)
+        udp_listening = listener_ports(udp_result.stdout)
     except Exception as exc:
-        check(False, f"cannot inspect TCP listeners: {exc}")
-        listening = set()
+        check(False, f"cannot inspect TCP/UDP listeners: {exc}")
+        listening, udp_listening = set(), set()
+
 
     records = []
     for batch_index in indexes:
@@ -183,6 +189,9 @@ def main():
                       f"batch {batch_index} port {port}: source IPv6 assigned locally ({address})")
                 check(port in listening,
                       f"batch {batch_index} TCP listener {listen}:{port}")
+                if protocol == "socks" and inbound.get("settings", {}).get("udp") is True:
+                    check(port in udp_listening,
+                          f"batch {batch_index} SOCKS UDP listener {listen}:{port}")
                 records.append({
                     "batch": batch_index, "port": port, "listen": listen,
                     "protocol": protocol, "address": address,
