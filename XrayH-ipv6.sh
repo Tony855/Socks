@@ -644,7 +644,7 @@ main() {
        cat "$tmp"; rm -f "$tmp"
      done
      ;;
-   --help|-h) echo "用法：$0 [--version|--generate-test|--help]；公网 IPv4 入站，Xray 直接经本机 IPv6 出站" ;;
+   --help|-h) echo "用法：$0 [--version|--generate-test|--generate-batch-test|--help]；默认每个 Xray 进程最多处理 IP_PER_PROCESS=50 个本机公网 IPv6；可用 EGRESS_IPV6S 手动指定" ;;
    *) die "未知参数：$1"; return 1 ;;
  esac
 }
