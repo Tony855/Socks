@@ -11,6 +11,10 @@ XRAY_BIN="${XRAY_BIN:-}"
 # Maximum IPv6 egresses handled by each independent Xray process.
 IP_PER_PROCESS="${IP_PER_PROCESS:-50}"
 SERVICE_PREFIX="xrayH-ipv6-batch-"
+EGRESS_STRATEGY="${EGRESS_STRATEGY:-ForceIPv6}"
+SOCKS_UDP_ENABLED="${SOCKS_UDP_ENABLED:-true}"
+INBOUND_PORT="${INBOUND_PORT:-21080}"
+INBOUND_PROTOCOL="${INBOUND_PROTOCOL:-socks}"
 
 log() { printf '[XrayH-ipv6] %s\n' "$*"; }
 die() { log "错误：$*" >&2; return 1; }
