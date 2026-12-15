@@ -15,7 +15,8 @@ log() { printf '[XrayH-ipv6] %s\n' "$*"; }
 die() { log "错误：$*" >&2; return 1; }
 validate_ip_per_process() {
   [[ "$IP_PER_PROCESS" =~ ^[1-9][0-9]*$ ]] || { die "IP_PER_PROCESS 必须是正整数"; return 1; }
-  (( IP_PER_PROCESS <= 65535 )) || { die "IP_PER_PROCESS 不能超过 65535"; return 1; }
+  (( 10#$IP_PER_PROCESS <= 65535 )) || { die "IP_PER_PROCESS 不能超过 65535"; return 1; }
+  IP_PER_PROCESS=$((10#$IP_PER_PROCESS))
 }
 batch_count() {
   local total="$1"
