@@ -22,4 +22,18 @@ if TMPDIR="$tmp/not-a-directory" create_batch_recovery_dir >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "PASS: XrayH batch recovery directory initialization"
+# Equivalent expanded/compressed IPv6 text must compare as the same address.
+ipv6_addresses_equal "2606:4700:4700:0:0:0:0:1111" "2606:4700:4700::1111"
+if ipv6_addresses_equal "2606:4700:4700::1111" "2606:4700:4700::1001"; then
+  echo "FAIL: different IPv6 addresses compared equal" >&2
+  exit 1
+fi
+
+# Duplicate spellings of the same address must not create duplicate listeners.
+EGRESS_IPV6S="2606:4700:4700::1111,2606:0:4700:0:0:0:0:1111"
+if load_egress_ipv6s >/dev/null 2>&1; then
+  echo "FAIL: equivalent duplicate IPv6 addresses were accepted" >&2
+  exit 1
+fi
+
+echo "PASS: XrayH batch recovery and IPv6 normalization prerequisites"
