@@ -53,6 +53,13 @@ if validate_xray_path >/dev/null 2>&1; then fail 'whitespace Xray path accepted'
 XRAY_BIN="$xray_bin_override"
 grep -Fq 'install_xray_core() {' "$script" || fail 'automatic Xray installer missing'
 grep -Fq 'sha256sum --check --status' "$script" || fail 'Xray archive checksum verification missing'
+grep -Fq 'verify_xray_archive_checksum() {' "$script" || fail 'checksum verifier helper missing'
+printf 'xrayh-checksum-regression\\n' > "$tmp/xray-test-archive.zip"
+XRAY_RELEASE_SHA256="$(sha256sum "$tmp/xray-test-archive.zip" | awk '{print $1}')"
+verify_xray_archive_checksum "$tmp/xray-test-archive.zip" || fail 'valid SHA256 manifest rejected'
+XRAY_RELEASE_SHA256="$(printf '%064d' 0)"
+if verify_xray_archive_checksum "$tmp/xray-test-archive.zip" >/dev/null 2>&1; then fail 'invalid SHA256 manifest accepted'; fi
+unset XRAY_RELEASE_SHA256
 grep -Fq 'Xray-linux-arm64-v8a.zip' "$script" || fail 'ARM64 release asset mapping missing'
 grep -Fq 'Xray-linux-64.zip' "$script" || fail 'AMD64 release asset mapping missing'
 grep -Fq 'ln "$work_dir/xray.install" "$XRAY_INSTALL_PATH"' "$script" || fail 'Xray install must not overwrite an existing binary'
