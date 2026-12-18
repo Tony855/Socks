@@ -90,6 +90,30 @@ except Exception:
  print("IPv6 必须是有效的公网全局地址",file=sys.stderr); sys.exit(1)
 PY
 }
+normalize_ipv6() {
+  python3 - "$1" <<'PY'
+import ipaddress,sys
+try:
+    address=ipaddress.IPv6Address(sys.argv[1])
+    if not address.is_global:
+        raise ValueError("not a globally routable IPv6 address")
+    print(address.compressed)
+except Exception as exc:
+    print(f"IPv6 规范化失败：{exc}", file=sys.stderr)
+    sys.exit(1)
+PY
+}
+ipv6_addresses_equal() {
+  python3 - "$1" "$2" <<'PY'
+import ipaddress,sys
+try:
+    left=ipaddress.IPv6Address(sys.argv[1])
+    right=ipaddress.IPv6Address(sys.argv[2])
+    sys.exit(0 if left == right else 1)
+except ValueError:
+    sys.exit(1)
+PY
+}
 local_ipv4() {
  command -v ip >/dev/null 2>&1 || return 1
  ip -o -4 addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | while read -r x; do
@@ -347,10 +371,15 @@ load_egress_ipv6s() {
   fi
   ((${#EGRESS_IPV6_LIST[@]} > 0)) || { die "未发现有效公网 IPv6"; return 1; }
   local -A seen=()
+  local -a normalized_list=()
+  local normalized
   for addr in "${EGRESS_IPV6_LIST[@]}"; do
-    [[ -z "${seen[$addr]+x}" ]] || { die "IPv6 列表存在重复地址：$addr"; return 1; }
-    seen[$addr]=1
+    normalized="$(normalize_ipv6 "$addr")" || { die "无法规范化 IPv6 地址：$addr"; return 1; }
+    [[ -z "${seen[$normalized]+x}" ]] || { die "IPv6 列表存在重复地址（规范化后）：$normalized"; return 1; }
+    seen[$normalized]=1
+    normalized_list+=("$normalized")
   done
+  EGRESS_IPV6_LIST=("${normalized_list[@]}")
 }
 validate_batch_port_range() {
   local total="$1" last
@@ -493,7 +522,7 @@ PY
       die "端口 $port IPv6 出口探测失败"
       return 1
     }
-    if [[ "$actual" != "$expected" ]]; then
+    if ! ipv6_addresses_equal "$actual" "$expected"; then
       rm -f "$curl_config"
       die "端口 $port 出口不匹配：期望 $expected，实际 $actual"
       return 1
