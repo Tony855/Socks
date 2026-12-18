@@ -8,7 +8,7 @@ command -v jq >/dev/null
 source "$script"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 if [[ -n "$xray_bin_override" ]]; then XRAY_BIN="$xray_bin_override"; fi
-[[ "$(bash "$script" --version)" == "1.3.0" ]] || fail 'XrayH version mismatch'
+[[ "$(bash "$script" --version)" == "1.4.0" ]] || fail 'XrayH version mismatch'
 pass=0
 # Exercise the real listener probe against a temporary loopback TCP server.
 grep -Fq 'check_xray_listener() {' "$script" || fail 'listener health-check function missing'
