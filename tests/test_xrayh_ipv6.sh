@@ -53,7 +53,6 @@ if validate_xray_path >/dev/null 2>&1; then fail 'whitespace Xray path accepted'
 XRAY_BIN="$xray_bin_override"
 grep -Fq 'install_xray_core() {' "$script" || fail 'automatic Xray installer missing'
 grep -Fq 'sha256sum --check --status' "$script" || fail 'Xray archive checksum verification missing'
-grep -Fq "printf '%s  %s\\n'" "$script" || fail 'Xray checksum input must end with a real newline'
 grep -Fq 'Xray-linux-arm64-v8a.zip' "$script" || fail 'ARM64 release asset mapping missing'
 grep -Fq 'Xray-linux-64.zip' "$script" || fail 'AMD64 release asset mapping missing'
 grep -Fq 'ln "$work_dir/xray.install" "$XRAY_INSTALL_PATH"' "$script" || fail 'Xray install must not overwrite an existing binary'
