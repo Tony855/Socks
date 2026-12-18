@@ -16,15 +16,36 @@ mkdir -p "$CONFIG_DIR" "$LOG_DIR" "$SYSTEMD_UNIT_DIR" "$tmp/bin"
 cat > "$tmp/bin/systemctl" <<'MOCK'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$SYSTEMCTL_CALL_LOG"
+unit="${@: -1}"
 case "$1" in
-  is-active|is-enabled) exit 0 ;;
-  daemon-reload|enable|disable|restart|stop|start) exit 0 ;;
+  is-active) grep -Fxq "$unit" "$MOCK_ACTIVE_UNITS" ;;
+  is-enabled) grep -Fxq "$unit" "$MOCK_ENABLED_UNITS" ;;
+  stop)
+    grep -Fvx "$unit" "$MOCK_ACTIVE_UNITS" > "$MOCK_ACTIVE_UNITS.tmp" || true
+    mv "$MOCK_ACTIVE_UNITS.tmp" "$MOCK_ACTIVE_UNITS"
+    ;;
+  disable)
+    grep -Fvx "$unit" "$MOCK_ENABLED_UNITS" > "$MOCK_ENABLED_UNITS.tmp" || true
+    mv "$MOCK_ENABLED_UNITS.tmp" "$MOCK_ENABLED_UNITS"
+    ;;
+  enable)
+    grep -Fxq "$unit" "$MOCK_ENABLED_UNITS" || printf '%s\n' "$unit" >> "$MOCK_ENABLED_UNITS"
+    ;;
+  restart|start)
+    grep -Fxq "$unit" "$MOCK_ACTIVE_UNITS" || printf '%s\n' "$unit" >> "$MOCK_ACTIVE_UNITS"
+    ;;
+  daemon-reload) exit 0 ;;
   *) exit 0 ;;
 esac
 MOCK
 chmod +x "$tmp/bin/systemctl"
 export SYSTEMCTL_CALL_LOG="$tmp/systemctl.log"
+export MOCK_ACTIVE_UNITS="$tmp/active-units"
+export MOCK_ENABLED_UNITS="$tmp/enabled-units"
 : > "$SYSTEMCTL_CALL_LOG"
+: > "$MOCK_ACTIVE_UNITS"
+: > "$MOCK_ENABLED_UNITS"
+printf '%s\n' xrayH-ipv6-batch-1.service xrayH-ipv6-batch-2.service > "$MOCK_ACTIVE_UNITS"
 export PATH="$tmp/bin:$PATH"
 
 # Upgrade failure: restore previous batch files, unit files, and service state.
