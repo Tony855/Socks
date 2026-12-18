@@ -24,6 +24,25 @@ def free_port():
         return sock.getsockname()[1]
 
 
+def free_consecutive_ports(count):
+    # Reserve a contiguous range to match the production base-port model.
+    for _ in range(100):
+        base = free_port()
+        probes = []
+        try:
+            for port in range(base, base + count):
+                probe = socket.socket()
+                probe.bind(("127.0.0.1", port))
+                probes.append(probe)
+            return list(range(base, base + count))
+        except OSError:
+            pass
+        finally:
+            for probe in probes:
+                probe.close()
+    raise RuntimeError("unable to reserve consecutive test ports")
+
+
 def run_probe(base, count, wait, connect="0.2", interval="0.05"):
     return subprocess.run(
         [sys.executable, "-c", checker, "127.0.0.1", str(base), str(count),
@@ -34,7 +53,7 @@ def run_probe(base, count, wait, connect="0.2", interval="0.05"):
 
 # Two listeners are immediately ready; the third appears after a short delay.
 listeners = []
-ports = [free_port(), free_port(), free_port()]
+ports = free_consecutive_ports(3)
 for port in ports[:2]:
     sock = socket.socket()
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
