@@ -172,7 +172,8 @@ install_xray_core() {
  local work_dir staged archive_url version_output
  [[ "$(id -u)" -eq 0 ]] || { die "自动安装 Xray Core 需要 root 权限"; return 1; }
  xray_release_asset || return 1
- work_dir="$(mktemp -d "${TMPDIR:-/tmp}/xrayh-core.XXXXXX")" || { die "无法创建 Xray 安装临时目录"; return 1; }
+ install -d -m 0755 "$(dirname "$XRAY_INSTALL_PATH")" || { die "无法创建 Xray 安装目录"; return 1; }
+ work_dir="$(mktemp -d "$(dirname "$XRAY_INSTALL_PATH")/.xrayh-core.XXXXXX")" || { die "无法创建 Xray 安装临时目录"; return 1; }
  staged="$work_dir/xray"
  archive_url="https://github.com/XTLS/Xray-core/releases/download/v${XRAY_CORE_VERSION}/${XRAY_RELEASE_ASSET}"
  if ! curl -fsSL --retry 3 --connect-timeout 15 "$archive_url" -o "$work_dir/xray.zip"; then
@@ -213,7 +214,6 @@ PY
    die "Xray Core 版本验证失败，预期 ${XRAY_CORE_VERSION}"
    return 1
  fi
- install -d -m 0755 "$(dirname "$XRAY_INSTALL_PATH")" || { rm -rf "$work_dir"; die "无法创建 Xray 安装目录"; return 1; }
  if ! install -m 0755 "$staged" "$work_dir/xray.install"; then
    rm -rf "$work_dir"
    die "无法准备 Xray 安装文件"
