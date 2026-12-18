@@ -28,9 +28,9 @@ Version: `1.4.0`
 
 ## 安装与使用
 
-需要 Linux/systemd、Bash、`python3`、`iproute2`、`curl` 和 `sha256sum`。脚本会自动检测 Xray Core；未安装时自动下载官方固定版本 `v26.11.9`，按 AMD64/ARM64 选择官方压缩包，并在 SHA256 校验及版本验证通过后安装到 `/usr/local/bin/xray`。已有 `/usr/local/bin/xrayL`、`/usr/local/bin/xray` 或 PATH 中的 Xray 会优先使用，不会覆盖或升级已有二进制。自动安装失败会停止部署，不修改现有服务配置。以 root 执行：
+需要 Linux/systemd、Bash、`python3` 和 `iproute2`。SOCKS5/HTTP 需要 `curl` 用于出口检测；若未检测到 Xray Core，自动安装还需要 `curl` 和 `sha256sum`。脚本会自动检测 Xray Core；未安装时自动下载官方固定版本 `v26.11.9`，按 AMD64/ARM64 选择官方压缩包，并在 SHA256 校验及版本验证通过后安装到 `/usr/local/bin/xray`。已有 `/usr/local/bin/xrayL`、`/usr/local/bin/xray` 或 PATH 中的 Xray 会优先使用，不会覆盖或升级已有二进制。自动安装失败会停止部署，不修改现有服务配置。以 root 执行：
 
-Requirements: Linux/systemd, Bash, `python3`, `iproute2`, `curl`, and `sha256sum`. The script detects Xray Core and automatically installs the pinned official `v26.11.9` release when missing, selecting the AMD64 or ARM64 archive and verifying its SHA-256 digest and binary version before installing to `/usr/local/bin/xray`. Existing Xray binaries are preferred and are never overwritten or upgraded. A failed installation stops deployment without changing existing service configuration. Run as root:
+Requirements: Linux/systemd, Bash, `python3`, and `iproute2`. SOCKS5/HTTP require `curl` for egress probing; if Xray Core is missing, automatic installation additionally requires `curl` and `sha256sum`. The script detects Xray Core and automatically installs the pinned official `v26.11.9` release when missing, selecting the AMD64 or ARM64 archive and verifying its SHA-256 digest and binary version before installing to `/usr/local/bin/xray`. Existing Xray binaries are preferred and are never overwritten or upgraded. A failed installation stops deployment without changing existing service configuration. Run as root:
 
 ```bash
 bash -n XrayH-ipv6.sh
