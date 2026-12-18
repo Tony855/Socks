@@ -54,3 +54,75 @@ def build_pool(
     if not nodes:
         raise ValueError("egress pool is empty")
     return nodes
+
+
+def build_xray_config(
+    nodes: Iterable[EgressNode],
+    start_port: int,
+    listen: str,
+    protocol: str,
+    username: str = "",
+    password: str = "",
+    uuid: str = "",
+    ipv4_strategy: str = "ForceIPv4",
+    ipv6_strategy: str = "ForceIPv6",
+    socks_udp: bool = True,
+) -> dict:
+    """Build one Xray batch with an independent outbound for each typed node."""
+    import uuid as uuid_module
+
+    nodes = list(nodes)
+    if not nodes:
+        raise ValueError("egress pool is empty")
+    if not 1024 <= start_port <= 65535 or start_port + len(nodes) - 1 > 65535:
+        raise ValueError("batch port range is invalid")
+    if protocol not in ("socks", "http", "vmess"):
+        raise ValueError("unsupported inbound protocol")
+    if ipv4_strategy not in ("UseIPv4", "ForceIPv4"):
+        raise ValueError("unsupported IPv4 strategy")
+    if ipv6_strategy not in ("UseIPv6", "ForceIPv6"):
+        raise ValueError("unsupported IPv6 strategy")
+    if protocol in ("socks", "http"):
+        if not username or not password or ":" in username:
+            raise ValueError("SOCKS/HTTP credentials are invalid")
+        if any(c in username + password for c in "\\r\\n"):
+            raise ValueError("credentials must not contain newlines")
+    if protocol == "vmess":
+        try:
+            if str(uuid_module.UUID(uuid)) != uuid.lower():
+                raise ValueError
+        except (ValueError, AttributeError):
+            raise ValueError("VMess UUID is invalid") from None
+
+    inbounds, outbounds, rules = [], [], []
+    for offset, node in enumerate(nodes):
+        # Re-validate even caller-created EgressNode instances.
+        address = normalize_address(node.address, node.family)
+        port = start_port + offset
+        inbound_tag = f"ipv4-in-{port}"
+        outbound_tag = f"ipv{node.family}-out-{port}"
+        if protocol == "socks":
+            settings = {"auth": "password", "accounts": [{"user": username, "pass": password}], "udp": bool(socks_udp)}
+        elif protocol == "http":
+            settings = {"accounts": [{"user": username, "pass": password}]}
+        else:
+            settings = {"clients": [{"id": uuid, "alterId": 0}]}
+        inbound = {"listen": listen, "port": port, "protocol": protocol, "tag": inbound_tag, "settings": settings}
+        if protocol == "vmess":
+            inbound["streamSettings"] = {"network": "tcp"}
+        inbounds.append(inbound)
+        strategy = ipv4_strategy if node.family == 4 else ipv6_strategy
+        outbounds.append({
+            "protocol": "freedom",
+            "tag": outbound_tag,
+            "sendThrough": address,
+            "streamSettings": {"sockopt": {"domainStrategy": strategy}},
+        })
+        rules.append({"type": "field", "inboundTag": [inbound_tag], "outboundTag": outbound_tag})
+
+    return {
+        "log": {"loglevel": "warning", "access": "/var/log/xrayH-ipv6/access.log", "error": "/var/log/xrayH-ipv6/error.log"},
+        "inbounds": inbounds,
+        "outbounds": outbounds,
+        "routing": {"rules": rules},
+    }
