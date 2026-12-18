@@ -490,8 +490,16 @@ if target.is_symlink():
     raise ValueError("客户端导出目录不能是符号链接")
 if target.exists() and not target.is_dir():
     raise ValueError("客户端导出路径已存在且不是目录")
-if target.exists() and not (target / ".xrayh-managed").is_file():
-    raise ValueError("导出目录已存在但不是 XrayH 管理目录；为避免覆盖用户文件，拒绝替换")
+managed_names = {
+    ".xrayh-managed",
+    "socks_import.txt", "socks_config.json",
+    "http_import.txt", "http_config.json",
+    "vmess_import.txt", "v2rayn_config.json",
+}
+if target.exists():
+    unexpected = sorted(item.name for item in target.iterdir() if item.name not in managed_names)
+    if unexpected:
+        raise ValueError("导出目录包含非 XrayH 文件；为避免覆盖用户数据，拒绝替换：" + ", ".join(unexpected))
 
 protocol = required("XRAYH_EXPORT_PROTOCOL")
 if protocol not in ("socks", "http", "vmess"):
