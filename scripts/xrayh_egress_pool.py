@@ -85,7 +85,7 @@ def build_xray_config(
     if protocol in ("socks", "http"):
         if not username or not password or ":" in username:
             raise ValueError("SOCKS/HTTP credentials are invalid")
-        if any(c in username + password for c in "\\r\\n"):
+        if any(c in username + password for c in "\r\n"):
             raise ValueError("credentials must not contain newlines")
     if protocol == "vmess":
         try:
