@@ -177,19 +177,19 @@ bash tests/test_xrayh_ipv6.sh XrayH-ipv6.sh
 - 请在主机防火墙和云安全组同时限制来源为可信客户端公网 IP/CIDR。NAT 模式还要在上游 NAT/路由器设置相同的端口转发与访问限制。
 - SOCKS5 默认 `SOCKS_UDP_ENABLED=true`，因此默认端口需要同时允许 TCP 和 UDP。HTTP/VMess 只需要 TCP。若设置 `SOCKS_UDP_ENABLED=false`，SOCKS5 只需要 TCP。
 - SOCKS/HTTP 用户名不能包含冒号，用户名和密码不能包含 CR/LF 换行符；密码可以包含冒号。
-- 防火墙端口必须与安装时输入的端口一致；下表的 21080 仅为默认示例。
+- 若部署 N 个 IPv6，必须开放从 `INBOUND_PORT` 到 `INBOUND_PORT + N - 1` 的连续端口；例如起始端口 21080、3 个 IPv6，对应 TCP 21080–21082。SOCKS5 且 UDP 开启时，同一范围还必须开放 UDP。脚本部署完成时会输出完整端口范围。
 
 - `INBOUND_SECURITY_ACK=1` or typing `YES` interactively only records that the operator acknowledges the risk. The script does not read, create, or verify UFW, nftables, or iptables rules, and does not verify cloud security groups or source IP allowlists.
 - Restrict inbound sources to trusted client public IP/CIDR in both the host firewall and cloud security group. In NAT mode, apply matching port forwarding and access restrictions on the upstream NAT/router.
 - SOCKS5 defaults to `SOCKS_UDP_ENABLED=true`, so the default listener needs both TCP and UDP. HTTP and VMess need TCP only. With `SOCKS_UDP_ENABLED=false`, SOCKS5 needs TCP only.
-- Firewall ports must match the port entered during installation; 21080 below is only the default example.
+- For N IPv6 egresses, open the consecutive range `INBOUND_PORT` through `INBOUND_PORT + N - 1`; for example, start port 21080 with 3 IPv6 addresses uses TCP 21080–21082. When SOCKS5 UDP is enabled, open the same UDP range. The installer prints the full range after deployment.
 
 | 协议 / Protocol | 默认需要开放 / Default inbound rules |
 |---|---|
-| SOCKS5（UDP 默认开启 / UDP enabled by default） | TCP 21080 + UDP 21080 |
-| SOCKS5（UDP 关闭 / UDP disabled） | TCP 21080 |
-| HTTP | TCP 21080 |
-| VMess TCP | TCP 21080 |
+| SOCKS5（UDP 默认开启 / UDP enabled by default） | TCP + UDP：起始端口至起始端口 + IPv6 数量 - 1（单 IPv6 示例：21080） |
+| SOCKS5（UDP 关闭 / UDP disabled） | TCP：起始端口至起始端口 + IPv6 数量 - 1 |
+| HTTP | TCP：起始端口至起始端口 + IPv6 数量 - 1 |
+| VMess TCP | TCP：起始端口至起始端口 + IPv6 数量 - 1 |
 
 ### 安全部署建议 / Safer deployment recommendations
 

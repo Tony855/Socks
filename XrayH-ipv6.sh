@@ -111,7 +111,31 @@ is_local_ipv4() {
 }
 is_local_ipv6() {
  valid_global_ipv6 "$1" || return 1
- ip -o -6 addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep -Fxq -- "$1"
+ python3 - "$1" <<'PY'
+import ipaddress
+import subprocess
+import sys
+
+try:
+    wanted = ipaddress.IPv6Address(sys.argv[1])
+    result = subprocess.run(
+        ["ip", "-o", "-6", "addr", "show", "scope", "global"],
+        check=True, capture_output=True, text=True)
+except (ValueError, OSError, subprocess.CalledProcessError):
+    sys.exit(1)
+
+for line in result.stdout.splitlines():
+    fields = line.split()
+    for index, field in enumerate(fields[:-1]):
+        if field == "inet6":
+            try:
+                configured = ipaddress.IPv6Address(fields[index + 1].split("/", 1)[0])
+            except ValueError:
+                continue
+            if configured == wanted:
+                sys.exit(0)
+sys.exit(1)
+PY
 }
 preflight_dependencies() {
  local dependency
@@ -389,10 +413,38 @@ rollback_batch_deployment() {
   [[ -f "$backup_dir/legacy-service-exists" ]] && read -r legacy_service_exists < "$backup_dir/legacy-service-exists"
   [[ -f "$backup_dir/legacy-config-exists" ]] && read -r legacy_config_exists < "$backup_dir/legacy-config-exists"
   shopt -s nullglob
+  local -a managed_units=()
+  # Never remove candidate configs or unit files until every candidate process
+  # is confirmed stopped. A failed stop leaves the recovery point untouched.
   for path in "$unit_dir"/${SERVICE_PREFIX}*.service; do
     unit="${path##*/}"
-    systemctl disable --now "$unit" >/dev/null 2>&1 || true
+    managed_units+=("$unit")
+    if systemctl is-active --quiet "$unit"; then
+      systemctl stop "$unit" >/dev/null 2>&1 || failed=1
+    fi
+    systemctl is-active --quiet "$unit" && failed=1
   done
+  if (( failed )); then
+    shopt -u nullglob
+    log "回滚保护：至少一个候选批次服务无法确认已停止；保留当前配置、服务文件及恢复点"
+    return 1
+  fi
+  for unit in "${managed_units[@]}"; do
+    systemctl disable "$unit" >/dev/null 2>&1 || failed=1
+  done
+  if (( failed )); then
+    shopt -u nullglob
+    log "回滚保护：无法禁用全部候选批次服务；保留配置、服务文件及恢复点"
+    return 1
+  fi
+  for unit in "${managed_units[@]}"; do
+    systemctl is-active --quiet "$unit" && failed=1
+  done
+  if (( failed )); then
+    shopt -u nullglob
+    log "回滚保护：候选批次服务仍处于活动状态；保留配置、服务文件及恢复点"
+    return 1
+  fi
   rm -f "$config_dir"/batch-*.json "$unit_dir"/${SERVICE_PREFIX}*.service
   [[ ! -d "$backup_dir/configs" ]] || cp -a "$backup_dir/configs/." "$config_dir/" || failed=1
   [[ ! -d "$backup_dir/units" ]] || cp -a "$backup_dir/units/." "$unit_dir/" || failed=1
@@ -576,7 +628,8 @@ PY
    systemctl daemon-reload || { abort_batch_deployment "移除旧版服务后 daemon-reload 失败"; return 1; }
  fi
  rm -rf "$backup_dir"
- log "批量部署完成：$total 个 IPv6，$batches 个 Xray 进程，每进程最多 $IP_PER_PROCESS 个 IPv6"
+ local last_port=$((10#$INBOUND_PORT + total - 1))
+ log "批量部署完成：$total 个 IPv6，$batches 个 Xray 进程，每进程最多 $IP_PER_PROCESS 个 IPv6；入站端口范围 $INBOUND_PORT-$last_port"
 }
 
 prompt_and_run() {

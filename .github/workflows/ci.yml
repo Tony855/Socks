@@ -93,7 +93,9 @@ jobs:
         run: sudo bash tests/test_xrayh_client_config_manager.sh scripts/XrayH-ipv6-batch.sh
       - name: XrayH IPv6 multi-process batch regression tests
         shell: bash
-        run: bash tests/test_xrayh_ipv6_batch_multi_process.sh XrayH-ipv6.sh
+        run: |
+          bash tests/test_xrayh_ipv6_batch_multi_process.sh XrayH-ipv6.sh
+          bash tests/test_xrayh_ipv6_review_findings.sh XrayH-ipv6.sh
       - name: XrayH IPv6 production acceptance checker tests
         shell: bash
         run: |
@@ -119,7 +121,7 @@ jobs:
           test -s docs/XrayH-ipv6.md
           grep -Fq 'INBOUND_SECURITY_ACK=1' docs/XrayH-ipv6.md
           grep -Fq 'source IP allowlist' docs/XrayH-ipv6.md
-          grep -Fq 'UDP 21080' docs/XrayH-ipv6.md
+          grep -Fq 'TCP + UDP' docs/XrayH-ipv6.md
           grep -Fq '来源 IP 白名单' docs/XrayH-ipv6.md
       - name: XrayH mocked deployment rollback integration test
         run: sudo bash tests/test_xrayh_deploy_rollback.sh "$GITHUB_WORKSPACE/XrayH-ipv6.sh"
