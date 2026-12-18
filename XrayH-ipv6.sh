@@ -369,7 +369,7 @@ create_batch_recovery_dir() {
     die "无法创建批次部署恢复目录"
     return 1
   fi
-  printf '%s\\n' "$backup_dir"
+  printf '%s\n' "$backup_dir"
 }
 validate_batch_inbound_settings() {
   case "$INBOUND_PROTOCOL" in
