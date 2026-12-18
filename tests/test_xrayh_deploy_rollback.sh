@@ -101,7 +101,7 @@ rollback_batch_deployment "$backup" "$CONFIG_DIR" "$SYSTEMD_UNIT_DIR" "$SERVICE_
 echo 'PASS: failed first install removed candidate batch deployment'
 
 # The real deployment path must route post-snapshot failures through transactional recovery.
-grep -Fq 'abort_batch_deployment "启动服务失败：$unit_name"' "$script" || fail 'batch restart failure does not invoke rollback'
+grep -Fq 'start_batch_services "$batches" || { abort_batch_deployment "批次服务按顺序启动失败"' "$script" || fail 'ordered batch restart failure does not invoke transactional rollback'
 grep -Fq 'abort_batch_deployment "批次监听验证失败"' "$script" || fail 'listener failure does not invoke rollback'
 grep -Fq 'abort_batch_deployment "批次出口验证失败"' "$script" || fail 'egress failure does not invoke rollback'
 grep -Fq 'SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"' "$script" || fail 'systemd unit directory must be overridable for isolated tests'
