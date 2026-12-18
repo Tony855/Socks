@@ -51,7 +51,7 @@ class EgressPoolTests(unittest.TestCase):
         self.assertEqual(
             [x["streamSettings"]["sockopt"]["domainStrategy"] for x in config["outbounds"]],
             ["ForceIPv6", "UseIPv4"])
-        self.assertEqual([x["inbounds"][0]["port"] for x in [config]], [21080, 21081])
+        self.assertEqual([x["port"] for x in config["inbounds"]], [21080, 21081])
 
     def test_xray_config_rejects_family_strategy_mismatch(self):
         nodes = build_pool(ipv4_addresses=["1.1.1.1"])
