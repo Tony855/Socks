@@ -120,7 +120,7 @@ jobs:
         shell: bash
         run: |
           test -s docs/XrayH-ipv6.md
-          grep -Fq 'INBOUND_SECURITY_ACK=1' docs/XrayH-ipv6.md
+          ! grep -Fq 'INBOUND_SECURITY_ACK' docs/XrayH-ipv6.md
           grep -Fq 'source IP allowlist' docs/XrayH-ipv6.md
           grep -Fq 'TCP + UDP' docs/XrayH-ipv6.md
           grep -Fq '来源 IP 白名单' docs/XrayH-ipv6.md
