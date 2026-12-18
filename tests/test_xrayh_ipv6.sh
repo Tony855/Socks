@@ -8,7 +8,7 @@ command -v jq >/dev/null
 source "$script"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 if [[ -n "$xray_bin_override" ]]; then XRAY_BIN="$xray_bin_override"; fi
-[[ "$(bash "$script" --version)" == "1.3.0" ]] || fail 'XrayH version mismatch'
+[[ "$(bash "$script" --version)" == "1.4.0" ]] || fail 'XrayH version mismatch'
 pass=0
 # Exercise the real listener probe against a temporary loopback TCP server.
 grep -Fq 'check_xray_listener() {' "$script" || fail 'listener health-check function missing'
@@ -49,9 +49,14 @@ XRAY_BIN='relative/xray'
 if validate_xray_path >/dev/null 2>&1; then fail 'relative Xray path accepted'; fi
 XRAY_BIN='/tmp/xray binary'
 if validate_xray_path >/dev/null 2>&1; then fail 'whitespace Xray path accepted'; fi
-XRAY_BIN='/tmp/missing-xray-binary'
-if resolve_xray_bin >/dev/null 2>&1; then fail 'invalid explicit Xray binary override silently fell back'; fi
+# XRAY_BIN is an internal resolved path, not a user-facing override.
 XRAY_BIN="$xray_bin_override"
+grep -Fq 'install_xray_core() {' "$script" || fail 'automatic Xray installer missing'
+grep -Fq 'sha256sum --check --status' "$script" || fail 'Xray archive checksum verification missing'
+grep -Fq 'Xray-linux-arm64-v8a.zip' "$script" || fail 'ARM64 release asset mapping missing'
+grep -Fq 'Xray-linux-64.zip' "$script" || fail 'AMD64 release asset mapping missing'
+grep -Fq 'ln "$work_dir/xray.install" "$XRAY_INSTALL_PATH"' "$script" || fail 'Xray install must not overwrite an existing binary'
+grep -Fq 'XRAY_BIN=""' "$script" || fail 'user XRAY_BIN override must not be imported'
 preflight_dependencies || fail 'required host dependencies unavailable in CI'
 pass=$((pass+9))
 

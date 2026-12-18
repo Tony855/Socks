@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # XrayH: public IPv4 inbound, direct IPv6 egress. Independent of legacy scripts.
-# Version: 1.3.0
+# Version: 1.4.0
 set -Eeuo pipefail
-SCRIPT_VERSION="1.3.0"
+SCRIPT_VERSION="1.4.0"
 CONFIG_DIR="/etc/xrayH-ipv6"
 CONFIG_FILE="$CONFIG_DIR/config.json"
 SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
 SERVICE_FILE="$SYSTEMD_UNIT_DIR/xrayH-ipv6.service"
 LOG_DIR="/var/log/xrayH-ipv6"
-XRAY_BIN="${XRAY_BIN:-}"
+# Resolved internally; users do not need to set a binary path.
+XRAY_BIN=""
+XRAY_INSTALL_PATH="/usr/local/bin/xray"
+XRAY_CORE_VERSION="26.11.9"
 # Maximum IPv6 egresses handled by each independent Xray process.
 IP_PER_PROCESS="${IP_PER_PROCESS:-50}"
 SERVICE_PREFIX="xrayH-ipv6-batch-"
@@ -152,15 +155,92 @@ validate_xray_path() {
  case "$XRAY_BIN" in *[[:space:]]*) die "Xray 二进制路径不能包含空白或换行字符"; return 1 ;; esac
  [[ "$XRAY_BIN" =~ ^/[A-Za-z0-9_./+-]+$ ]] || { die "Xray 二进制路径包含不允许的字符"; return 1; }
 }
-resolve_xray_bin() {
- if [[ -n "$XRAY_BIN" ]]; then
-   [[ -x "$XRAY_BIN" ]] || { die "指定的 Xray 二进制不存在或不可执行：$XRAY_BIN"; return 1; }
-   return 0
+xray_release_asset() {
+ case "$(uname -m)" in
+   x86_64|amd64)
+     XRAY_RELEASE_ASSET="Xray-linux-64.zip"
+     XRAY_RELEASE_SHA256="b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82"
+     ;;
+   aarch64|arm64)
+     XRAY_RELEASE_ASSET="Xray-linux-arm64-v8a.zip"
+     XRAY_RELEASE_SHA256="64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be"
+     ;;
+   *) die "暂不支持自动安装 Xray 的 CPU 架构：$(uname -m)"; return 1 ;;
+ esac
+}
+install_xray_core() {
+ local work_dir staged archive_url version_output
+ [[ "$(id -u)" -eq 0 ]] || { die "自动安装 Xray Core 需要 root 权限"; return 1; }
+ local dependency
+ for dependency in curl sha256sum uname ln install python3 mktemp; do
+   command -v "$dependency" >/dev/null 2>&1 || { die "自动安装 Xray Core 缺少必要依赖：$dependency"; return 1; }
+ done
+ xray_release_asset || return 1
+ install -d -m 0755 "$(dirname "$XRAY_INSTALL_PATH")" || { die "无法创建 Xray 安装目录"; return 1; }
+ work_dir="$(mktemp -d "$(dirname "$XRAY_INSTALL_PATH")/.xrayh-core.XXXXXX")" || { die "无法创建 Xray 安装临时目录"; return 1; }
+ staged="$work_dir/xray"
+ archive_url="https://github.com/XTLS/Xray-core/releases/download/v${XRAY_CORE_VERSION}/${XRAY_RELEASE_ASSET}"
+ if ! curl -fsSL --retry 3 --connect-timeout 15 "$archive_url" -o "$work_dir/xray.zip"; then
+   rm -rf "$work_dir"
+   die "下载 Xray Core ${XRAY_CORE_VERSION} 失败"
+   return 1
  fi
+ if ! printf '%s  %s\\n' "$XRAY_RELEASE_SHA256" "$work_dir/xray.zip" | sha256sum --check --status; then
+   rm -rf "$work_dir"
+   die "Xray Core 压缩包 SHA256 校验失败，拒绝安装"
+   return 1
+ fi
+ if ! python3 - "$work_dir/xray.zip" "$staged" <<'PY'
+import stat,sys,zipfile
+archive,destination=sys.argv[1:]
+try:
+    with zipfile.ZipFile(archive) as zf:
+        matches=[item for item in zf.infolist() if item.filename == "xray"]
+        if len(matches)!=1 or not stat.S_ISREG(matches[0].external_attr >> 16):
+            raise ValueError("archive must contain exactly one regular xray binary")
+        with zf.open(matches[0]) as source, open(destination,"xb") as target:
+            while True:
+                chunk=source.read(1024*1024)
+                if not chunk: break
+                target.write(chunk)
+except Exception as exc:
+    print(f"无法安全提取 Xray Core：{exc}",file=sys.stderr)
+    sys.exit(1)
+PY
+ then
+   rm -rf "$work_dir"
+   die "提取 Xray Core 失败"
+   return 1
+ fi
+ chmod 0755 "$staged" || { rm -rf "$work_dir"; die "无法设置 Xray 二进制权限"; return 1; }
+ if ! version_output="$("$staged" version 2>&1)" || ! grep -Eq "(^|[[:space:]])${XRAY_CORE_VERSION}([[:space:]]|$)" <<<"$version_output"; then
+   rm -rf "$work_dir"
+   die "Xray Core 版本验证失败，预期 ${XRAY_CORE_VERSION}"
+   return 1
+ fi
+ if ! install -m 0755 "$staged" "$work_dir/xray.install"; then
+   rm -rf "$work_dir"
+   die "无法准备 Xray 安装文件"
+   return 1
+ fi
+ # Hard-link creation is atomic and never overwrites an existing binary.
+ if ! ln "$work_dir/xray.install" "$XRAY_INSTALL_PATH"; then
+   rm -rf "$work_dir"
+   die "安装目标已存在或无法创建：$XRAY_INSTALL_PATH；未覆盖现有文件"
+   return 1
+ fi
+ rm -rf "$work_dir"
+ XRAY_BIN="$XRAY_INSTALL_PATH"
+ log "已安装并验证 Xray Core ${XRAY_CORE_VERSION}：$XRAY_BIN"
+}
+resolve_xray_bin() {
+ local candidate
  for candidate in /usr/local/bin/xrayL /usr/local/bin/xray "$(command -v xray 2>/dev/null || true)"; do
    if [[ -n "$candidate" && -x "$candidate" ]]; then XRAY_BIN="$candidate"; return 0; fi
  done
- die "未找到 Xray 二进制；请先安装 Xray，或设置 XRAY_BIN"
+ log "未检测到已安装的 Xray Core，开始自动安装 ${XRAY_CORE_VERSION}"
+ install_xray_core || return 1
+ [[ -x "$XRAY_BIN" ]] || { die "自动安装后未找到可执行的 Xray Core"; return 1; }
 }
 
 check_xray_listener() {
