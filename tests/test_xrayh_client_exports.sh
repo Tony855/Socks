@@ -27,7 +27,7 @@ assert all(x["server"]=="109.176.19.70" and x["udp"] is True for x in cfg["serve
 lines=(root/"socks_import.txt").read_text().splitlines()
 assert lines==[
  "socks5://socksadmin:p%40ss%3A%2F%3F%23@109.176.19.70:23049",
- "socks5://socksadmin:p%40ss%3A%2F%2F%3F%23@109.176.19.70:23050",
+ "socks5://socksadmin:p%40ss%3A%2F%3F%23@109.176.19.70:23050",
 ]
 assert (root/"socks_config.json").stat().st_mode & 0o777 == 0o600
 assert (root/"socks_import.txt").stat().st_mode & 0o777 == 0o600
