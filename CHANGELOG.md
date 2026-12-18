@@ -1,3 +1,8 @@
+## XrayH-ipv6.sh 1.4.2
+- Remove the interactive `YES` acknowledgement and the `INBOUND_SECURITY_ACK` deployment gate.
+- Keep the plaintext-ingress warning and explicit firewall source-allowlist guidance; the script does not configure or verify firewall rules.
+- Add regression checks ensuring deployment is not blocked by the acknowledgement prompt.
+
 # Changelog
 
 ## 2.5.2 - 2026-10-29

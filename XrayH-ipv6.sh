@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # XrayH: public IPv4 inbound, direct IPv6 egress. Independent of legacy scripts.
-# Version: 1.4.0
+# Version: 1.4.2
 set -Eeuo pipefail
-SCRIPT_VERSION="1.4.1"
+SCRIPT_VERSION="1.4.2"
 CONFIG_DIR="/etc/xrayH-ipv6"
 CONFIG_FILE="$CONFIG_DIR/config.json"
 SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
@@ -575,7 +575,6 @@ start_batch_services() {
 
 write_config_and_restart() {
  [[ "$EUID" -eq 0 ]] || { die "请使用 root 运行"; return 1; }
- [[ "${INBOUND_SECURITY_ACK:-0}" == 1 ]] || { die "公网入站未启用 TLS；请确认防火墙来源白名单并设置 INBOUND_SECURITY_ACK=1"; return 1; }
  preflight_dependencies || return 1
  resolve_xray_bin || return 1
  validate_xray_path || return 1
@@ -764,12 +763,8 @@ prompt_and_run() {
    read -r -p "客户端 VMess UUID（留空随机生成）: " INBOUND_UUID
    [[ -n "$INBOUND_UUID" ]] || INBOUND_UUID="$(cat /proc/sys/kernel/random/uuid)"
  fi
- if [[ "${INBOUND_SECURITY_ACK:-0}" != 1 ]]; then
-   log "安全警告：当前 SOCKS/HTTP/VMess 入站未配置 TLS，账号或 UUID 不能替代传输加密。"
-   read -r -p "请确认已配置主机/云防火墙来源 IP 白名单，并理解无 TLS 风险。输入 YES 继续: " a
-   [[ "$a" == YES ]] || { die "未确认公网入站安全要求，取消部署"; return 1; }
-   INBOUND_SECURITY_ACK=1
- fi
+ log "安全警告：当前 SOCKS/HTTP/VMess 入站未配置 TLS，账号或 UUID 不能替代传输加密。"
+ log "请提前在主机/云防火墙限制可信来源 IP；脚本不会自动配置或验证防火墙规则。"
  write_config_and_restart || return 1
  if [[ "$INBOUND_PROTOCOL" == socks || "$INBOUND_PROTOCOL" == http ]]; then
    log "客户端连接账号：用户名=$INBOUND_USER 密码=$INBOUND_PASS"

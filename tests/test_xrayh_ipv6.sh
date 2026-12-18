@@ -8,7 +8,7 @@ command -v jq >/dev/null
 source "$script"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 if [[ -n "$xray_bin_override" ]]; then XRAY_BIN="$xray_bin_override"; fi
-[[ "$(bash "$script" --version)" == "1.4.1" ]] || fail 'XrayH version mismatch'
+[[ "$(bash "$script" --version)" == "1.4.2" ]] || fail 'XrayH version mismatch'
 pass=0
 # Exercise the real listener probe against a temporary loopback TCP server.
 grep -Fq 'check_xray_listener() {' "$script" || fail 'listener health-check function missing'
@@ -119,6 +119,15 @@ grep -Fq 'validate_xray_path || return 1' "$script" || fail 'deployment must val
 ! grep -Fq 'routing:{domainStrategy:' "$script" || fail 'routing domainStrategy must not contain outbound DNS policy'
 ! grep -Fq 'upstream-proxy' "$script" || fail 'upstream proxy chain must be removed'
 ! grep -Fq 'sendThrough:"0.0.0.0"' "$script" || fail 'IPv4 egress binding must not return'
+pass=$((pass+5))
+
+# The plaintext-ingress warning remains visible, but deployment must not
+# block on an interactive YES acknowledgement or an acknowledgement env flag.
+grep -Fq '当前 SOCKS/HTTP/VMess 入站未配置 TLS' "$script" || fail 'plaintext ingress warning missing'
+grep -Fq '来源 IP' "$script" || fail 'firewall source allowlist guidance missing'
+! grep -Fq 'INBOUND_SECURITY_ACK' "$script" || fail 'obsolete security acknowledgement gate remains'
+! grep -Fq '输入 YES 继续' "$script" || fail 'interactive YES confirmation must be removed'
+! grep -Fq '公网入站未启用 TLS；请确认防火墙来源白名单并设置' "$script" || fail 'deployment still blocks on security acknowledgement'
 pass=$((pass+5))
 
 # Deployment safety invariants: validate before replacement, preserve prior files,
