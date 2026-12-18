@@ -57,9 +57,9 @@ if start_batch_services 3; then
   echo 'FAIL: batch startup succeeded despite injected second-batch failure' >&2
   exit 1
 fi
-grep -Fxq 'restart ${SERVICE_PREFIX}1.service' "$SYSTEMCTL_LOG"
-grep -Fxq 'restart ${SERVICE_PREFIX}2.service' "$SYSTEMCTL_LOG"
-if grep -Fxq 'restart ${SERVICE_PREFIX}3.service' "$SYSTEMCTL_LOG"; then
+grep -Fxq "restart ${SERVICE_PREFIX}1.service" "$SYSTEMCTL_LOG"
+grep -Fxq "restart ${SERVICE_PREFIX}2.service" "$SYSTEMCTL_LOG"
+if grep -Fxq "restart ${SERVICE_PREFIX}3.service" "$SYSTEMCTL_LOG"; then
   echo 'FAIL: later batch was started after an earlier batch failed' >&2
   exit 1
 fi
