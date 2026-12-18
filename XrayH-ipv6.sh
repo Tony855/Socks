@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # XrayH: public IPv4 inbound, direct IPv6 egress. Independent of legacy scripts.
-# Version: 1.4.3
+# Version: 1.4.5
 set -Eeuo pipefail
-SCRIPT_VERSION="1.4.4"
+SCRIPT_VERSION="1.4.5"
 CONFIG_DIR="/etc/xrayH-ipv6"
 CONFIG_FILE="$CONFIG_DIR/config.json"
 SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
@@ -688,7 +688,7 @@ write_config_and_restart() {
    unit_name="${SERVICE_PREFIX}$((i+1)).service"
    unit_file="$SYSTEMD_UNIT_DIR/$unit_name"
    local tmp_config tmp_unit
-   tmp_config="$(mktemp "$CONFIG_DIR/.batch-$((i+1)).XXXXXX")" || { abort_batch_deployment "创建批次临时配置失败"; return 1; }
+   tmp_config="$(mktemp --suffix=.json "$CONFIG_DIR/.batch-$((i+1)).XXXXXX")" || { abort_batch_deployment "创建批次临时配置失败"; return 1; }
    if ! generate_batch_config "$i" "$tmp_config"; then rm -f "$tmp_config"; abort_batch_deployment "生成第 $((i+1)) 批配置失败"; return 1; fi
    chown root:"$group" "$tmp_config" && chmod 0640 "$tmp_config" || { rm -f "$tmp_config"; abort_batch_deployment "设置批次配置权限失败"; return 1; }
    if ! "$XRAY_BIN" run -test -format json -config "$tmp_config"; then rm -f "$tmp_config"; abort_batch_deployment "第 $((i+1)) 批 Xray 配置校验失败"; return 1; fi
