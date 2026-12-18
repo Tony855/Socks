@@ -66,7 +66,25 @@ preflight_dependencies || fail 'VMess preflight must not require curl'
 INBOUND_PROTOCOL=socks
 if preflight_dependencies >/dev/null 2>&1; then fail 'SOCKS preflight accepted missing curl'; fi
 unset -f command
-pass=$((pass+2))
+# jq is only needed by the legacy single-instance config helper, not batch deployment.
+command() {
+  if [[ "${1:-}" == -v && "${2:-}" == jq ]]; then return 1; fi
+  builtin command "$@"
+}
+preflight_dependencies || fail 'batch deployment must not require jq'
+unset -f command
+# Defaults are stable within one invocation and environment overrides are preserved.
+(
+  unset INBOUND_USER INBOUND_PASS
+  initialize_inbound_credentials || exit 1
+  [[ "$INBOUND_USER" == socksadmin && "$INBOUND_PASS" =~ ^[A-Za-z0-9_-]{32}$ ]] || exit 1
+)
+(
+  INBOUND_USER=custom-user INBOUND_PASS=custom-secret
+  initialize_inbound_credentials || exit 1
+  [[ "$INBOUND_USER" == custom-user && "$INBOUND_PASS" == custom-secret ]] || exit 1
+)
+pass=$((pass+5))
 
 INBOUND_PROTOCOL=socks
 INBOUND_IPV4=8.8.8.8
