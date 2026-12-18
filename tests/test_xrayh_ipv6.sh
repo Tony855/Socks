@@ -106,8 +106,9 @@ pass=$((pass+9))
 
 # Every batch systemd activation and stale-service cleanup step must be checked.
 grep -Fq 'systemctl daemon-reload || { abort_batch_deployment "systemd daemon-reload 失败"' "$script" || fail 'daemon-reload failure must be surfaced'
-grep -Fq 'systemctl enable "$unit_name" || { abort_batch_deployment "启用服务失败：$unit_name"' "$script" || fail 'each batch enable failure must be surfaced'
-grep -Fq 'systemctl restart "$unit_name" || { abort_batch_deployment "启动服务失败：$unit_name"' "$script" || fail 'each batch restart failure must be surfaced'
+grep -Fq 'systemctl enable "$unit_name" || { die "启用服务失败：$unit_name"' "$script" || fail 'each batch enable failure must be surfaced by the ordered activation helper'
+grep -Fq 'systemctl restart "$unit_name" || { die "启动服务失败：$unit_name"' "$script" || fail 'each batch restart failure must be surfaced by the ordered activation helper'
+grep -Fq 'start_batch_services "$batches" || { abort_batch_deployment "批次服务按顺序启动失败"' "$script" || fail 'ordered activation failures must invoke transactional rollback'
 grep -Fq 'check_batch_egress ||' "$script" || fail 'deployment must verify every batch egress'
 pass=$((pass+6))
 
