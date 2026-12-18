@@ -1,3 +1,8 @@
+## XrayH-ipv6.sh 1.4.3
+
+- 修复批次部署恢复目录初始化：使用 `mktemp -d` 创建真实目录，避免将临时普通文件误当目录导致部署中止。
+- 将恢复目录创建提取为独立函数，并增加针对有效/无效临时目录环境的回归测试。
+
 ## XrayH-ipv6.sh 1.4.2
 - Remove the interactive `YES` acknowledgement and the `INBOUND_SECURITY_ACK` deployment gate.
 - Keep the plaintext-ingress warning and explicit firewall source-allowlist guidance; the script does not configure or verify firewall rules.
