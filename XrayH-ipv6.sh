@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # XrayH: public IPv4 inbound, direct IPv6 egress. Independent of legacy scripts.
-# Version: 1.4.5
+# Version: 1.4.6
 set -Eeuo pipefail
-SCRIPT_VERSION="1.4.5"
+SCRIPT_VERSION="1.4.6"
 CONFIG_DIR="/etc/xrayH-ipv6"
 CONFIG_FILE="$CONFIG_DIR/config.json"
 SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
@@ -730,16 +730,55 @@ UNIT
    systemctl disable --now xrayH-ipv6.service || { abort_batch_deployment "无法停止旧版单实例服务，避免端口冲突"; return 1; }
  fi
  start_batch_services "$batches" || { abort_batch_deployment "批次服务按顺序启动失败"; return 1; }
- if !  python3 - "$INBOUND_LISTEN_IPV4" "$INBOUND_PORT" "$total" <<\PY
-import socket,sys
-host,base,total=sys.argv[1],int(sys.argv[2]),int(sys.argv[3])
-for offset in range(total):
-    port=base+offset
+ if ! python3 - "$INBOUND_LISTEN_IPV4" "$INBOUND_PORT" "$total" "${XRAY_LISTENER_WAIT_TIMEOUT:-30}" "${XRAY_LISTENER_CONNECT_TIMEOUT:-0.5}" "${XRAY_LISTENER_CHECK_INTERVAL:-0.25}" <<'PY'
+import concurrent.futures
+import socket
+import sys
+import time
+
+host, base, total = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+wait_timeout = float(sys.argv[4])
+connect_timeout = float(sys.argv[5])
+check_interval = float(sys.argv[6])
+if total < 1 or not (0 < wait_timeout <= 300):
+    raise SystemExit("监听等待参数无效：端口数量必须大于 0，等待时间须在 0-300 秒")
+if not (0.05 <= connect_timeout <= 5) or not (0.05 <= check_interval <= 2):
+    raise SystemExit("监听检查参数无效：连接超时须为 0.05-5 秒，检查间隔须为 0.05-2 秒")
+
+pending = set(range(base, base + total))
+last_errors = {}
+deadline = time.monotonic() + wait_timeout
+workers = min(64, total)
+
+def probe(port, remaining):
     try:
-        with socket.create_connection((host,port),timeout=2): pass
+        with socket.create_connection((host, port), timeout=min(connect_timeout, max(0.05, remaining))):
+            return port, None
     except OSError as exc:
-        print(f"监听检查失败 {host}:{port}: {exc}",file=sys.stderr); sys.exit(1)
-print(f"已验证全部 {total} 个 TCP 入站端口")
+        return port, str(exc)
+
+with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+    while pending:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        results = pool.map(lambda port: probe(port, remaining), sorted(pending))
+        for port, error in results:
+            if error is None:
+                pending.discard(port)
+                last_errors.pop(port, None)
+            else:
+                last_errors[port] = error
+        if pending:
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(check_interval, remaining))
+
+if pending:
+    details = "; ".join(f"{port} ({last_errors.get(port, '尚未监听')})" for port in sorted(pending))
+    print(f"监听就绪检查超时：等待 {wait_timeout:g} 秒后仍有 {len(pending)}/{total} 个端口未就绪：{details}", file=sys.stderr)
+    sys.exit(1)
+print(f"已验证全部 {total} 个 TCP 入站端口就绪（并发检查，等待上限 {wait_timeout:g} 秒）")
 PY
  then abort_batch_deployment "批次监听验证失败"; return 1; fi
  check_batch_egress || { abort_batch_deployment "批次出口验证失败"; return 1; }
