@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # XrayH: public IPv4 inbound, direct IPv6 egress. Independent of legacy scripts.
-# Version: 1.4.2
+# Version: 1.4.3
 set -Eeuo pipefail
-SCRIPT_VERSION="1.4.2"
+SCRIPT_VERSION="1.4.3"
 CONFIG_DIR="/etc/xrayH-ipv6"
 CONFIG_FILE="$CONFIG_DIR/config.json"
 SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
@@ -88,6 +88,30 @@ try:
  assert ip.is_global and not ip.is_multicast and not ip.is_loopback and not ip.is_link_local and not ip.is_unspecified
 except Exception:
  print("IPv6 必须是有效的公网全局地址",file=sys.stderr); sys.exit(1)
+PY
+}
+normalize_ipv6() {
+  python3 - "$1" <<'PY'
+import ipaddress,sys
+try:
+    address=ipaddress.IPv6Address(sys.argv[1])
+    if not address.is_global:
+        raise ValueError("not a globally routable IPv6 address")
+    print(address.compressed)
+except Exception as exc:
+    print(f"IPv6 规范化失败：{exc}", file=sys.stderr)
+    sys.exit(1)
+PY
+}
+ipv6_addresses_equal() {
+  python3 - "$1" "$2" <<'PY'
+import ipaddress,sys
+try:
+    left=ipaddress.IPv6Address(sys.argv[1])
+    right=ipaddress.IPv6Address(sys.argv[2])
+    sys.exit(0 if left == right else 1)
+except ValueError:
+    sys.exit(1)
 PY
 }
 local_ipv4() {
@@ -347,16 +371,34 @@ load_egress_ipv6s() {
   fi
   ((${#EGRESS_IPV6_LIST[@]} > 0)) || { die "未发现有效公网 IPv6"; return 1; }
   local -A seen=()
+  local -a normalized_list=()
+  local normalized
   for addr in "${EGRESS_IPV6_LIST[@]}"; do
-    [[ -z "${seen[$addr]+x}" ]] || { die "IPv6 列表存在重复地址：$addr"; return 1; }
-    seen[$addr]=1
+    normalized="$(normalize_ipv6 "$addr")" || { die "无法规范化 IPv6 地址：$addr"; return 1; }
+    [[ -z "${seen[$normalized]+x}" ]] || { die "IPv6 列表存在重复地址（规范化后）：$normalized"; return 1; }
+    seen[$normalized]=1
+    normalized_list+=("$normalized")
   done
+  EGRESS_IPV6_LIST=("${normalized_list[@]}")
 }
 validate_batch_port_range() {
   local total="$1" last
   valid_port "$INBOUND_PORT" || { die "起始端口无效"; return 1; }
   last=$(( 10#$INBOUND_PORT + total - 1 ))
   (( last <= 65535 )) || { die "批量代理端口范围超过 65535"; return 1; }
+}
+create_batch_recovery_dir() {
+  local backup_dir
+  backup_dir="$(mktemp -d "${TMPDIR:-/tmp}/xrayh-ipv6-batch-deploy.XXXXXX")" || {
+    die "无法创建批次部署恢复点"
+    return 1
+  }
+  if ! mkdir -p "$backup_dir/configs" "$backup_dir/units"; then
+    rm -rf -- "$backup_dir"
+    die "无法创建批次部署恢复目录"
+    return 1
+  fi
+  printf '%s\n' "$backup_dir"
 }
 validate_batch_inbound_settings() {
   case "$INBOUND_PROTOCOL" in
@@ -480,7 +522,7 @@ PY
       die "端口 $port IPv6 出口探测失败"
       return 1
     }
-    if [[ "$actual" != "$expected" ]]; then
+    if ! ipv6_addresses_equal "$actual" "$expected"; then
       rm -f "$curl_config"
       die "端口 $port 出口不匹配：期望 $expected，实际 $actual"
       return 1
@@ -605,9 +647,8 @@ write_config_and_restart() {
  touch "$LOG_DIR/access.log" "$LOG_DIR/error.log" || { die "创建日志文件失败"; return 1; }
  chown nobody:"$group" "$LOG_DIR/access.log" "$LOG_DIR/error.log" || return 1
  chmod 0640 "$LOG_DIR/access.log" "$LOG_DIR/error.log" || return 1
- backup_dir="$(mktemp "${TMPDIR:-/tmp}/xrayh-ipv6-batch-deploy.XXXXXX")" || { die "无法创建批次部署恢复点"; return 1; }
- mkdir -p "$backup_dir/configs" "$backup_dir/units" || { rm -rf "$backup_dir"; die "无法创建批次部署恢复目录"; return 1; }
- : > "$backup_dir/old-units"; : > "$backup_dir/old-active"; : > "$backup_dir/old-enabled"
+ backup_dir="$(create_batch_recovery_dir)" || return 1
+  : > "$backup_dir/old-units"; : > "$backup_dir/old-active"; : > "$backup_dir/old-enabled"
  local legacy_service_exists=0 legacy_config_exists=0 legacy_active=0 legacy_enabled=0
  shopt -s nullglob
  for old_unit in "$SYSTEMD_UNIT_DIR"/${SERVICE_PREFIX}*.service; do
