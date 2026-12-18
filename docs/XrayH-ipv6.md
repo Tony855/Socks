@@ -1,6 +1,6 @@
 # XrayH-ipv6.sh
 
-Version: `1.4.1`
+Version: `1.4.2`
 
 独立中继脚本：**客户端通过本机公网 IPv4 入站，Xray Core 直接通过本机公网 IPv6 出站访问目标网站**。不连接上游代理，不修改 `Xraysocks-DFauth.sh`、`XrayL.sh` 或仓库现有 `VERSION`。
 
@@ -55,7 +55,7 @@ EGRESS_IPV6S="2606:4700:4700::1111,2606:4700:4700::1001" ./XrayH-ipv6.sh --gener
 
 ## 限制与安全
 
-- SOCKS5/HTTP/VMess 当前均未配置 TLS；认证不等于加密。公网部署必须先配置主机/云防火墙来源 IP 白名单，并在交互提示中输入 `YES` 确认风险；自动化部署需显式设置 `INBOUND_SECURITY_ACK=1`。更安全的生产方案应增加 TLS/安全传输层。
+- SOCKS5/HTTP/VMess 当前均未配置 TLS；认证不等于加密。脚本会显示安全警告，但不会要求输入 `YES`，也不会验证防火墙状态。部署前仍应在主机/云防火墙配置可信来源 IP 白名单；更安全的生产方案应增加 TLS/安全传输层。
 - VMess 当前使用 TCP，脚本未配置 TLS/WS。不要把它视为默认安全的公网传输。
 - Xray Core 已将 VMess 标记为弃用；脚本仍保留它以兼容现有客户端。选择 VMess 时安装器会显示提示。新部署应优先采用具有加密传输的方案；本脚本当前不会自动配置 TLS。
 - Xray Core 对 VMess 入站默认启用私有目标地址防护，访问 loopback、RFC1918/ULA 等私有地址可能被拦截。这是防止代理被滥用访问内网的安全保护；不要为了测试或图方便在生产中全局放开私有地址。
@@ -173,13 +173,13 @@ bash tests/test_xrayh_ipv6.sh XrayH-ipv6.sh
 
 **TLS is not configured by this script.** SOCKS5/HTTP credentials and the VMess UUID provide authentication, not encryption between the client and server. Do not expose an unencrypted proxy port to the entire Internet.
 
-- `INBOUND_SECURITY_ACK=1` 或交互时输入 `YES`，只代表操作者确认已理解风险；脚本不会读取、创建或验证 UFW、nftables、iptables 规则，也不会验证云安全组或来源 IP 白名单。
+- 脚本显示明文入站安全警告，但不要求输入 `YES`；它不会读取、创建或验证 UFW、nftables、iptables 规则，也不会验证云安全组或来源 IP 白名单。
 - 请在主机防火墙和云安全组同时限制来源为可信客户端公网 IP/CIDR。NAT 模式还要在上游 NAT/路由器设置相同的端口转发与访问限制。
 - SOCKS5 默认 `SOCKS_UDP_ENABLED=true`，因此默认端口需要同时允许 TCP 和 UDP。HTTP/VMess 只需要 TCP。若设置 `SOCKS_UDP_ENABLED=false`，SOCKS5 只需要 TCP。
 - SOCKS/HTTP 用户名不能包含冒号，用户名和密码不能包含 CR/LF 换行符；密码可以包含冒号。
 - 若部署 N 个 IPv6，必须开放从 `INBOUND_PORT` 到 `INBOUND_PORT + N - 1` 的连续端口；例如起始端口 21080、3 个 IPv6，对应 TCP 21080–21082。SOCKS5 且 UDP 开启时，同一范围还必须开放 UDP。脚本部署完成时会输出完整端口范围。
 
-- `INBOUND_SECURITY_ACK=1` or typing `YES` interactively only records that the operator acknowledges the risk. The script does not read, create, or verify UFW, nftables, or iptables rules, and does not verify cloud security groups or source IP allowlists.
+- The script displays a plaintext-ingress warning but does not require typing `YES`. It does not read, create, or verify UFW, nftables, or iptables rules, and does not verify cloud security groups or source IP allowlists.
 - Restrict inbound sources to trusted client public IP/CIDR in both the host firewall and cloud security group. In NAT mode, apply matching port forwarding and access restrictions on the upstream NAT/router.
 - SOCKS5 defaults to `SOCKS_UDP_ENABLED=true`, so the default listener needs both TCP and UDP. HTTP and VMess need TCP only. With `SOCKS_UDP_ENABLED=false`, SOCKS5 needs TCP only.
 - For N IPv6 egresses, open the consecutive range `INBOUND_PORT` through `INBOUND_PORT + N - 1`; for example, start port 21080 with 3 IPv6 addresses uses TCP 21080–21082. When SOCKS5 UDP is enabled, open the same UDP range. The installer prints the full range after deployment.
