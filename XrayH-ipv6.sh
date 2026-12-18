@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # XrayH: public IPv4 inbound, direct IPv6 egress. Independent of legacy scripts.
-# Version: 1.4.2
+# Version: 1.4.3
 set -Eeuo pipefail
-SCRIPT_VERSION="1.4.2"
+SCRIPT_VERSION="1.4.3"
 CONFIG_DIR="/etc/xrayH-ipv6"
 CONFIG_FILE="$CONFIG_DIR/config.json"
 SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
@@ -605,8 +605,8 @@ write_config_and_restart() {
  touch "$LOG_DIR/access.log" "$LOG_DIR/error.log" || { die "创建日志文件失败"; return 1; }
  chown nobody:"$group" "$LOG_DIR/access.log" "$LOG_DIR/error.log" || return 1
  chmod 0640 "$LOG_DIR/access.log" "$LOG_DIR/error.log" || return 1
- backup_dir="$(mktemp "${TMPDIR:-/tmp}/xrayh-ipv6-batch-deploy.XXXXXX")" || { die "无法创建批次部署恢复点"; return 1; }
- mkdir -p "$backup_dir/configs" "$backup_dir/units" || { rm -rf "$backup_dir"; die "无法创建批次部署恢复目录"; return 1; }
+ backup_dir="$(mktemp -d "${TMPDIR:-/tmp}/xrayh-ipv6-batch-deploy.XXXXXX")" || { die "无法创建批次部署恢复点"; return 1; }
+ mkdir -p "$backup_dir/configs" "$backup_dir/units" || { rm -rf -- "$backup_dir"; die "无法创建批次部署恢复目录"; return 1; }
  : > "$backup_dir/old-units"; : > "$backup_dir/old-active"; : > "$backup_dir/old-enabled"
  local legacy_service_exists=0 legacy_config_exists=0 legacy_active=0 legacy_enabled=0
  shopt -s nullglob
