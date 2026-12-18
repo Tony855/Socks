@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
-from xrayh_egress_pool import EgressNode, build_pool, normalize_address
+from xrayh_egress_pool import EgressNode, build_pool, normalize_address, build_xray_config
 
 
 class EgressPoolTests(unittest.TestCase):
@@ -40,6 +40,29 @@ class EgressPoolTests(unittest.TestCase):
             with self.subTest(address=address):
                 with self.assertRaises(ValueError):
                     normalize_address(address, family)
+
+    def test_xray_config_uses_family_specific_sendthrough_and_strategy(self):
+        nodes = build_pool(["2606:4700:4700::1111"], ["1.1.1.1"])
+        config = build_xray_config(
+            nodes, 21080, "192.0.2.10", "socks", "socksadmin", "secret",
+            ipv4_strategy="UseIPv4", ipv6_strategy="ForceIPv6")
+        self.assertEqual([x["sendThrough"] for x in config["outbounds"]],
+                         ["2606:4700:4700::1111", "1.1.1.1"])
+        self.assertEqual(
+            [x["streamSettings"]["sockopt"]["domainStrategy"] for x in config["outbounds"]],
+            ["ForceIPv6", "UseIPv4"])
+        self.assertEqual([x["inbounds"][0]["port"] for x in [config]], [21080, 21081])
+
+    def test_xray_config_rejects_family_strategy_mismatch(self):
+        nodes = build_pool(ipv4_addresses=["1.1.1.1"])
+        with self.assertRaisesRegex(ValueError, "IPv4 strategy"):
+            build_xray_config(nodes, 21080, "127.0.0.1", "socks", "u", "p",
+                              ipv4_strategy="ForceIPv6")
+
+    def test_xray_config_rejects_invalid_port_range(self):
+        nodes = build_pool(["2606:4700:4700::1111"])
+        with self.assertRaisesRegex(ValueError, "port range"):
+            build_xray_config(nodes, 65535, "127.0.0.1", "socks", "u", "p")
 
     def test_empty_pool_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "empty"):
