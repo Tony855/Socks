@@ -139,7 +139,7 @@ PY
 }
 preflight_dependencies() {
  local dependency
- for dependency in jq ip python3 systemctl id install mktemp cp mv chown chmod touch date awk cut grep cat rm; do
+ for dependency in ip python3 systemctl id install mktemp cp mv chown chmod touch date awk cut grep cat rm; do
    command -v "$dependency" >/dev/null 2>&1 || { die "缺少必要依赖：$dependency"; return 1; }
  done
  if [[ "${INBOUND_PROTOCOL:-socks}" != vmess ]]; then
@@ -326,6 +326,7 @@ with open(path,'w',encoding='utf-8') as f: json.dump(config,f,ensure_ascii=False
 PY
 }
 generate_config() {
+ command -v jq >/dev/null 2>&1 || { die "使用旧版单实例配置生成时需要 jq；批量部署不依赖 jq"; return 1; }
  local proto="$INBOUND_PROTOCOL" listen="${INBOUND_LISTEN_IPV4:-$INBOUND_IPV4}" port="$INBOUND_PORT" strategy="${EGRESS_STRATEGY:-ForceIPv6}" mode="${IPV4_MODE:-local}" udp="${SOCKS_UDP_ENABLED:-true}"
  case "$proto" in socks|http|vmess) ;; *) die "本地入站只支持 socks/http/vmess"; return 1 ;; esac
  valid_global_ipv4 "$INBOUND_IPV4" || { die "公网 IPv4 入站地址无效"; return 1; }
@@ -641,9 +642,17 @@ PY
  log "批量部署完成：$total 个 IPv6，$batches 个 Xray 进程，每进程最多 $IP_PER_PROCESS 个 IPv6；入站端口范围 $INBOUND_PORT-$last_port"
 }
 
+initialize_inbound_credentials() {
+  INBOUND_USER="${INBOUND_USER:-socksadmin}"
+  if [[ -z "${INBOUND_PASS:-}" ]]; then
+    INBOUND_PASS="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')" || { die "生成随机代理密码失败"; return 1; }
+  fi
+}
+
 prompt_and_run() {
  local a
- INBOUND_PROTOCOL=socks; INBOUND_PORT=21080; INBOUND_USER=""; INBOUND_PASS=""; INBOUND_UUID=""; EGRESS_STRATEGY="${EGRESS_STRATEGY:-ForceIPv6}"
+ INBOUND_PROTOCOL=socks; INBOUND_PORT=21080; INBOUND_UUID=""; EGRESS_STRATEGY="${EGRESS_STRATEGY:-ForceIPv6}"
+ initialize_inbound_credentials || return 1
  IPV4_MODE=local
  INBOUND_IPV4="$(local_ipv4 2>/dev/null || true)"
  INBOUND_LISTEN_IPV4="$INBOUND_IPV4"
@@ -664,8 +673,8 @@ prompt_and_run() {
  read -r -p "入站协议 socks/http/vmess (默认 socks): " a; [[ -n "$a" ]] && INBOUND_PROTOCOL="$a"
  read -r -p "入站端口 (默认 21080): " a; [[ -n "$a" ]] && INBOUND_PORT="$a"
  if [[ "$INBOUND_PROTOCOL" == socks || "$INBOUND_PROTOCOL" == http ]]; then
-   read -r -p "客户端用户名（必填）: " INBOUND_USER
-   read -r -s -p "客户端密码（必填）: " INBOUND_PASS; printf '\n'
+   read -r -p "客户端用户名 [${INBOUND_USER}]: " a; [[ -n "$a" ]] && INBOUND_USER="$a"
+   read -r -s -p "客户端密码（留空使用默认随机密码）: " a; [[ -n "$a" ]] && INBOUND_PASS="$a"; printf '\n'
  elif [[ "$INBOUND_PROTOCOL" == vmess ]]; then
    log "警告：当前 Xray Core 已将 VMess 标记为弃用；此协议仅为兼容保留，且本脚本未配置 TLS/传输加密。新部署请优先选择具备加密传输的方案。"
    read -r -p "客户端 VMess UUID（留空随机生成）: " INBOUND_UUID
@@ -677,7 +686,11 @@ prompt_and_run() {
    [[ "$a" == YES ]] || { die "未确认公网入站安全要求，取消部署"; return 1; }
    INBOUND_SECURITY_ACK=1
  fi
- write_config_and_restart
+ write_config_and_restart || return 1
+ if [[ "$INBOUND_PROTOCOL" == socks || "$INBOUND_PROTOCOL" == http ]]; then
+   log "客户端连接账号：用户名=$INBOUND_USER 密码=$INBOUND_PASS"
+   log "请妥善保存密码；脚本不会将明文密码写入独立凭据文件。"
+ fi
 }
 main() {
  validate_ip_per_process || return 1
