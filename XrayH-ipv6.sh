@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # XrayH: public IPv4 inbound, direct IPv6 egress. Independent of legacy scripts.
-# Version: 1.4.6
+# Version: 1.4.7
 set -Eeuo pipefail
-SCRIPT_VERSION="1.4.6"
+SCRIPT_VERSION="1.4.7"
 CONFIG_DIR="/etc/xrayH-ipv6"
 CONFIG_FILE="$CONFIG_DIR/config.json"
 SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
@@ -451,6 +451,194 @@ config={'log':{'loglevel':'warning','access':'/var/log/xrayH-ipv6/access.log','e
 with open(path,'w',encoding='utf-8') as f: json.dump(config,f,ensure_ascii=False,indent=2); f.write('\n')
 PY
 }
+
+generate_client_exports() {
+  local output_dir="${1:-${CLIENT_EXPORT_DIR:-/root/XrayH-exports}}"
+  XRAYH_EXPORT_OUTPUT_DIR="$output_dir" \
+  XRAYH_EXPORT_PROTOCOL="$INBOUND_PROTOCOL" \
+  XRAYH_EXPORT_PUBLIC_IPV4="$INBOUND_IPV4" \
+  XRAYH_EXPORT_BASE_PORT="$INBOUND_PORT" \
+  XRAYH_EXPORT_USERNAME="${INBOUND_USER:-}" \
+  XRAYH_EXPORT_PASSWORD="${INBOUND_PASS:-}" \
+  XRAYH_EXPORT_UUID="${INBOUND_UUID:-}" \
+  XRAYH_EXPORT_SOCKS_UDP="${SOCKS_UDP_ENABLED:-true}" \
+  XRAYH_EXPORT_IPV6S="$(printf '%s\n' "${EGRESS_IPV6_LIST[@]}")" \
+  python3 <<'PY'
+import base64
+import ipaddress
+import json
+import os
+import shutil
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import quote
+
+def required(name):
+    value = os.environ.get(name, "")
+    if not value:
+        raise ValueError(f"导出缺少必要参数：{name}")
+    return value
+
+target = Path(required("XRAYH_EXPORT_OUTPUT_DIR")).expanduser()
+if not target.is_absolute():
+    raise ValueError("客户端导出目录必须是绝对路径")
+target = Path(os.path.abspath(target))
+parent = target.parent
+parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+if target.is_symlink():
+    raise ValueError("客户端导出目录不能是符号链接")
+if target.exists() and not target.is_dir():
+    raise ValueError("客户端导出路径已存在且不是目录")
+managed_names = {
+    ".xrayh-managed",
+    "socks_import.txt", "socks_config.json",
+    "http_import.txt", "http_config.json",
+    "vmess_import.txt", "v2rayn_config.json",
+}
+if target.exists():
+    unexpected = sorted(item.name for item in target.iterdir() if item.name not in managed_names)
+    if unexpected:
+        raise ValueError("导出目录包含非 XrayH 文件；为避免覆盖用户数据，拒绝替换：" + ", ".join(unexpected))
+
+protocol = required("XRAYH_EXPORT_PROTOCOL")
+if protocol not in ("socks", "http", "vmess"):
+    raise ValueError(f"不支持的客户端导出协议：{protocol}")
+public_ipv4 = str(ipaddress.IPv4Address(required("XRAYH_EXPORT_PUBLIC_IPV4")))
+if not ipaddress.IPv4Address(public_ipv4).is_global:
+    raise ValueError("客户端入口必须是公网 IPv4 地址")
+base_port = int(required("XRAYH_EXPORT_BASE_PORT"))
+if not 1024 <= base_port <= 65535:
+    raise ValueError("客户端入口端口无效")
+egresses = [str(ipaddress.IPv6Address(x)) for x in required("XRAYH_EXPORT_IPV6S").splitlines() if x]
+if not egresses:
+    raise ValueError("没有可导出的 IPv6 节点")
+if base_port + len(egresses) - 1 > 65535:
+    raise ValueError("客户端导出端口范围超过 65535")
+
+def write_private(directory, name, content):
+    path = directory / name
+    data = content if isinstance(content, bytes) else content.encode("utf-8")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.chmod(path, 0o600)
+
+files = {}
+if protocol in ("socks", "http"):
+    username = required("XRAYH_EXPORT_USERNAME")
+    password = required("XRAYH_EXPORT_PASSWORD")
+    if ":" in username or any(c in username + password for c in "\r\n"):
+        raise ValueError("代理用户名/密码包含不支持的字符")
+    udp_value = required("XRAYH_EXPORT_SOCKS_UDP")
+    if udp_value not in ("true", "false"):
+        raise ValueError("SOCKS_UDP_ENABLED 必须是 true/false")
+    udp = udp_value == "true"
+    scheme = "socks5" if protocol == "socks" else "http"
+    txt_lines = []
+    servers = []
+    for index, egress in enumerate(egresses, 1):
+        port = base_port + index - 1
+        userinfo = f"{quote(username, safe='')}:{quote(password, safe='')}"
+        txt_lines.append(f"{scheme}://{userinfo}@{public_ipv4}:{port}")
+        servers.append({
+            "server": public_ipv4,
+            "port": port,
+            "username": username,
+            "password": password,
+            "udp": udp if protocol == "socks" else False,
+        })
+    json_config = {
+        "protocol": "socks5" if protocol == "socks" else "http",
+        "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "authentication": {
+            "enabled": True,
+            "username": username,
+            "password": password,
+        },
+        "servers": servers,
+    }
+    prefix = "socks" if protocol == "socks" else "http"
+    files[f"{prefix}_import.txt"] = "\n".join(txt_lines) + "\n"
+    files[f"{prefix}_config.json"] = json.dumps(json_config, ensure_ascii=False, indent=4) + "\n"
+else:
+    uuid = required("XRAYH_EXPORT_UUID")
+    parsed_uuid = __import__("uuid").UUID(uuid)
+    if str(parsed_uuid) != uuid.lower():
+        raise ValueError("VMess UUID 格式无效")
+    servers = []
+    share_lines = []
+    for index, egress in enumerate(egresses, 1):
+        port = base_port + index - 1
+        remark = f"XrayH-{public_ipv4}-{port}"
+        servers.append({
+            "address": public_ipv4,
+            "port": port,
+            "id": uuid,
+            "alterId": 0,
+            "security": "auto",
+            "network": "tcp",
+            "path": "",
+            "remarks": f"服务器 {index} - {public_ipv4}:{port}（IPv6 出口 {egress}）",
+        })
+        share = {
+            "v": "2",
+            "ps": remark,
+            "add": public_ipv4,
+            "port": str(port),
+            "id": uuid,
+            "aid": "0",
+            "scy": "auto",
+            "net": "tcp",
+            "type": "none",
+            "host": "",
+            "path": "",
+            "tls": "",
+        }
+        payload = json.dumps(share, ensure_ascii=False, indent=2).encode("utf-8")
+        share_lines.append("vmess://" + base64.b64encode(payload).decode("ascii"))
+    json_config = {
+        "version": "1.0",
+        "remarks": "XrayH VMess 配置",
+        "servers": servers,
+    }
+    files["vmess_import.txt"] = "\n".join(share_lines) + "\n"
+    files["v2rayn_config.json"] = json.dumps(json_config, ensure_ascii=False, indent=4) + "\n"
+
+stage = Path(tempfile.mkdtemp(prefix=f".{target.name}.stage.", dir=str(parent)))
+backup = None
+try:
+    os.chmod(stage, 0o700)
+    write_private(stage, ".xrayh-managed", "managed by XrayH-ipv6.sh\n")
+    for name, content in files.items():
+        write_private(stage, name, content)
+    if target.exists():
+        backup = Path(tempfile.mkdtemp(prefix=f".{target.name}.backup.", dir=str(parent)))
+        backup.rmdir()
+        os.replace(target, backup)
+    try:
+        os.replace(stage, target)
+    except Exception:
+        if backup is not None and backup.exists() and not target.exists():
+            os.replace(backup, target)
+            backup = None
+        raise
+    if backup is not None:
+        shutil.rmtree(backup)
+        backup = None
+    print(f"客户端配置已导出：{target}（{len(egresses)} 个节点，{protocol}）")
+except Exception:
+    if stage.exists():
+        shutil.rmtree(stage, ignore_errors=True)
+    if backup is not None and backup.exists() and not target.exists():
+        os.replace(backup, target)
+    raise
+PY
+}
+
+
 generate_config() {
  command -v jq >/dev/null 2>&1 || { die "使用旧版单实例配置生成时需要 jq；批量部署不依赖 jq"; return 1; }
  local proto="$INBOUND_PROTOCOL" listen="${INBOUND_LISTEN_IPV4:-$INBOUND_IPV4}" port="$INBOUND_PORT" strategy="${EGRESS_STRATEGY:-ForceIPv6}" mode="${IPV4_MODE:-local}" udp="${SOCKS_UDP_ENABLED:-true}"
@@ -800,6 +988,7 @@ PY
    rm -f "$SERVICE_FILE" "$CONFIG_FILE"
    systemctl daemon-reload || { abort_batch_deployment "移除旧版服务后 daemon-reload 失败"; return 1; }
  fi
+ generate_client_exports "${CLIENT_EXPORT_DIR:-/root/XrayH-exports}" || { abort_batch_deployment "生成客户端导出文件失败"; return 1; }
  rm -rf "$backup_dir"
  local last_port=$((10#$INBOUND_PORT + total - 1))
  log "批量部署完成：$total 个 IPv6，$batches 个 Xray 进程，每进程最多 $IP_PER_PROCESS 个 IPv6；入站端口范围 $INBOUND_PORT-$last_port"

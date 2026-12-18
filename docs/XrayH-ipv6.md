@@ -1,6 +1,6 @@
 # XrayH-ipv6.sh
 
-Version: `1.4.3`
+Version: `1.4.7`
 
 独立中继脚本：**客户端通过本机公网 IPv4 入站，Xray Core 直接通过本机公网 IPv6 出站访问目标网站**。不连接上游代理，不修改 `Xraysocks-DFauth.sh`、`XrayL.sh` 或仓库现有 `VERSION`。
 
@@ -25,6 +25,16 @@ Version: `1.4.3`
 - 新配置先全部生成并通过 Xray `run -test`，再逐批启动和检查；失败时恢复部署前的批次配置、服务文件及 active/enabled 状态。只有新批次健康后才清理多余旧批次。
 - 写入前运行官方 Xray Core 的 `run -test`；原子替换配置并在服务、监听或 IPv6 代理出口验证失败时回滚。
 - SOCKS5/HTTP 部署后通过本地代理访问 `api64.ipify.org`，核对实际出口 IPv6 与配置的源地址；VMess 因需客户端协议栈，自动跳过此项并提示人工验证。
+
+## 客户端配置导出
+
+部署成功并通过监听与出口检查后，脚本会自动将当前协议的客户端配置写入 `/root/XrayH-exports/`（可用 `CLIENT_EXPORT_DIR` 指定其他绝对路径）。目录权限为 `0700`，导出文件权限为 `0600`；目录由脚本管理，切换协议时会整体替换为当前协议文件集，避免遗留旧协议节点。
+
+- SOCKS5：`socks_import.txt`（逐行 URI）和 `socks_config.json`（包含 `protocol`、`timestamp`、`authentication`、`servers`）。
+- HTTP：`http_import.txt` 和 `http_config.json`，字段结构与 SOCKS5 样例一致，协议标识为 `http`。
+- VMess：`vmess_import.txt`（标准 `vmess://` Base64 分享链接）和 `v2rayn_config.json`（`version/remarks/servers` 结构，兼容你提供的 v2rayN 样例）。
+
+客户端连接地址始终是公网 IPv4 入站地址，端口按 IPv6 出口列表顺序递增；IPv6 出口地址用于区分节点，不会错误地写成客户端连接地址。VMess 导出采用当前服务端实际配置的 TCP、无 TLS 参数，不会套用 WebSocket 示例。导出文件含明文凭据/UUID，请勿公开分享。
 
 ## 安装与使用
 

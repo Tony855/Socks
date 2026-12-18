@@ -102,6 +102,8 @@ jobs:
           bash tests/test_xrayh_batch_start_recovery.sh XrayH-ipv6.sh
       - name: XrayH batch listener readiness regression tests
         run: python3 tests/test_xrayh_listener_readiness.py XrayH-ipv6.sh
+      - name: XrayH client import export regression tests
+        run: bash tests/test_xrayh_client_exports.sh XrayH-ipv6.sh
       - name: XrayH IPv6 production acceptance checker tests
         shell: bash
         run: |

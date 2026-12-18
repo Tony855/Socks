@@ -1,3 +1,10 @@
+## XrayH-ipv6.sh 1.4.7
+
+- 按用户提供的 SOCKS5 与 v2rayN 样例格式生成客户端 TXT/JSON 导入文件；支持 SOCKS5、HTTP、VMess。
+- VMess 分享链接采用标准 `vmess://` Base64 JSON，按实际服务端 TCP/无 TLS 参数生成；客户端入口固定使用公网 IPv4，IPv6 仅作为节点出口映射。
+- 客户端导出在监听与出口检查成功后执行；使用受保护的暂存目录和目录级替换，目录权限 0700、文件权限 0600，并拒绝覆盖非 XrayH 管理目录。
+- 增加 SOCKS5/HTTP URI 编码、JSON 字段、VMess 分享链接解码、文件权限、协议切换清理和失败保留旧导出的回归测试。
+
 ## XrayH-ipv6.sh 1.4.4
 
 - 修复批次临时配置文件无扩展名时，Xray 无法自动识别 JSON 格式的问题；配置校验显式传入 `-format json`。
