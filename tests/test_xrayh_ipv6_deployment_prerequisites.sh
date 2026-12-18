@@ -37,3 +37,8 @@ if load_egress_ipv6s >/dev/null 2>&1; then
 fi
 
 echo "PASS: XrayH batch recovery and IPv6 normalization prerequisites"
+
+[[ "$(bash "$script" --version)" == "1.4.4" ]]
+
+# Extensionless staged config names must be validated as JSON explicitly.
+grep -Fq 'run -test -format json -config "$tmp_config"' "$script"

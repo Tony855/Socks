@@ -8,7 +8,7 @@ command -v jq >/dev/null
 source "$script"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 if [[ -n "$xray_bin_override" ]]; then XRAY_BIN="$xray_bin_override"; fi
-[[ "$(bash "$script" --version)" == "1.4.3" ]] || fail 'XrayH version mismatch'
+[[ "$(bash "$script" --version)" == "1.4.4" ]] || fail 'XrayH version mismatch'
 pass=0
 # Exercise the real listener probe against a temporary loopback TCP server.
 grep -Fq 'check_xray_listener() {' "$script" || fail 'listener health-check function missing'
@@ -106,7 +106,7 @@ INBOUND_PASS='p@ss:/?#'
 INBOUND_UUID=11111111-1111-4111-8111-111111111111
 EGRESS_IPV6=2001:4860:4860::8888
 
-grep -Fq 'if ! "$XRAY_BIN" run -test -config "$tmp_config"; then' "$script" || fail 'every staged batch config must be validated before installation'
+grep -Fq 'if ! "$XRAY_BIN" run -test -format json -config "$tmp_config"; then' "$script" || fail 'every staged batch config must be validated before installation'
 grep -Fq 'staged_configs+=("$tmp_config|$config_file")' "$script" || fail 'all batch configs must be staged before activation'
 grep -Fq 'mv -f "$src" "$dst"' "$script" || fail 'staged batch config installation must use atomic rename'
 grep -Fq 'sendThrough:$ipv6' "$script" || fail 'egress must bind selected IPv6 source'

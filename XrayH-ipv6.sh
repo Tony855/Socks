@@ -2,7 +2,7 @@
 # XrayH: public IPv4 inbound, direct IPv6 egress. Independent of legacy scripts.
 # Version: 1.4.3
 set -Eeuo pipefail
-SCRIPT_VERSION="1.4.3"
+SCRIPT_VERSION="1.4.4"
 CONFIG_DIR="/etc/xrayH-ipv6"
 CONFIG_FILE="$CONFIG_DIR/config.json"
 SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
@@ -691,7 +691,7 @@ write_config_and_restart() {
    tmp_config="$(mktemp "$CONFIG_DIR/.batch-$((i+1)).XXXXXX")" || { abort_batch_deployment "创建批次临时配置失败"; return 1; }
    if ! generate_batch_config "$i" "$tmp_config"; then rm -f "$tmp_config"; abort_batch_deployment "生成第 $((i+1)) 批配置失败"; return 1; fi
    chown root:"$group" "$tmp_config" && chmod 0640 "$tmp_config" || { rm -f "$tmp_config"; abort_batch_deployment "设置批次配置权限失败"; return 1; }
-   if ! "$XRAY_BIN" run -test -config "$tmp_config"; then rm -f "$tmp_config"; abort_batch_deployment "第 $((i+1)) 批 Xray 配置校验失败"; return 1; fi
+   if ! "$XRAY_BIN" run -test -format json -config "$tmp_config"; then rm -f "$tmp_config"; abort_batch_deployment "第 $((i+1)) 批 Xray 配置校验失败"; return 1; fi
    tmp_unit="$(mktemp "$SYSTEMD_UNIT_DIR/.${SERVICE_PREFIX}$((i+1)).XXXXXX")" || { rm -f "$tmp_config"; abort_batch_deployment "创建 systemd 临时文件失败"; return 1; }
    if ! cat > "$tmp_unit" <<UNIT
 [Unit]
