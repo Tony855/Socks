@@ -202,3 +202,24 @@ bash tests/test_xrayh_ipv6.sh XrayH-ipv6.sh
 2. If client public IPs change, prefer access through a VPN/secure tunnel rather than removing source restrictions.
 3. Verify SOCKS/HTTP TCP and SOCKS5 UDP separately from a real client. Loopback CI tests cannot validate cloud security groups, public NAT, or real carrier routing.
 4. For use over untrusted networks, configure and verify a reliable encrypted transport outside this script first; do not treat the current plaintext inbound as TLS-enabled.
+
+
+## SOCKS/HTTP credentials / 代理账号密码
+
+For SOCKS5 and HTTP deployments, the installer defaults to username `socksadmin` and generates a cryptographically secure random password when `INBOUND_PASS` is unset. The generated credentials are printed after a successful deployment; save them securely.
+
+Override either value with environment variables:
+
+```bash
+INBOUND_USER="myuser" INBOUND_PASS="my-strong-password" sudo -E bash XrayH-ipv6.sh
+```
+
+Or export them before running the installer:
+
+```bash
+export INBOUND_USER="myuser"
+export INBOUND_PASS="my-strong-password"
+sudo -E bash XrayH-ipv6.sh
+```
+
+Leaving `INBOUND_PASS` unset or empty generates a new random password. Interactive deployment also allows accepting the defaults or entering overrides. Avoid putting passwords in shell history or sharing terminal output.
