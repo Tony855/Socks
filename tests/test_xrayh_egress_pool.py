@@ -60,7 +60,7 @@ class EgressPoolTests(unittest.TestCase):
                               ipv4_strategy="ForceIPv6")
 
     def test_xray_config_rejects_invalid_port_range(self):
-        nodes = build_pool(["2606:4700:4700::1111"])
+        nodes = build_pool(["2606:4700:4700::1111", "2001:4860:4860::8888"])
         with self.assertRaisesRegex(ValueError, "port range"):
             build_xray_config(nodes, 65535, "127.0.0.1", "socks", "u", "p")
 
