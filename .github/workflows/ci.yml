@@ -91,6 +91,8 @@ jobs:
       - name: XrayH client config regeneration and export tests
         shell: bash
         run: sudo bash tests/test_xrayh_client_config_manager.sh scripts/XrayH-ipv6-batch.sh
+      - name: XrayH dual-stack egress node pool tests
+        run: python3 -m unittest discover -s tests -p 'test_xrayh_egress_pool.py' -v
       - name: XrayH IPv6 deployment prerequisite regression tests
         shell: bash
         run: bash tests/test_xrayh_ipv6_deployment_prerequisites.sh XrayH-ipv6.sh
