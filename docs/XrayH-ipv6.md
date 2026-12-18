@@ -1,6 +1,6 @@
 # XrayH-ipv6.sh
 
-Version: `1.3.0`
+Version: `1.4.0`
 
 独立中继脚本：**客户端通过本机公网 IPv4 入站，Xray Core 直接通过本机公网 IPv6 出站访问目标网站**。不连接上游代理，不修改 `Xraysocks-DFauth.sh`、`XrayL.sh` 或仓库现有 `VERSION`。
 
@@ -28,9 +28,9 @@ Version: `1.3.0`
 
 ## 安装与使用
 
-需要 Linux/systemd、Bash、`jq`、`python3`、`iproute2` 和已安装的 Xray Core。SOCKS5/HTTP 需要 `curl` 用于自动 IPv6 出口检测；VMess 跳过该检测，不要求安装 `curl`。以 root 执行：
+需要 Linux/systemd、Bash、`python3`、`iproute2`、`curl` 和 `sha256sum`。脚本会自动检测 Xray Core；未安装时自动下载官方固定版本 `v26.11.9`，按 AMD64/ARM64 选择官方压缩包，并在 SHA256 校验及版本验证通过后安装到 `/usr/local/bin/xray`。已有 `/usr/local/bin/xrayL`、`/usr/local/bin/xray` 或 PATH 中的 Xray 会优先使用，不会覆盖或升级已有二进制。自动安装失败会停止部署，不修改现有服务配置。以 root 执行：
 
-Requirements: Linux/systemd, Bash, `jq`, `python3`, `iproute2`, and Xray Core. SOCKS5/HTTP also require `curl` for the automatic IPv6 egress probe; VMess skips that probe and does not require `curl`. Run as root:
+Requirements: Linux/systemd, Bash, `python3`, `iproute2`, `curl`, and `sha256sum`. The script detects Xray Core and automatically installs the pinned official `v26.11.9` release when missing, selecting the AMD64 or ARM64 archive and verifying its SHA-256 digest and binary version before installing to `/usr/local/bin/xray`. Existing Xray binaries are preferred and are never overwritten or upgraded. A failed installation stops deployment without changing existing service configuration. Run as root:
 
 ```bash
 bash -n XrayH-ipv6.sh
@@ -162,7 +162,7 @@ bash tests/test_xrayh_ipv6.sh XrayH-ipv6.sh
 ### Xray Core compatibility and CI verification
 
 - The generated freedom outbound places the IPv6 policy at `streamSettings.sockopt.domainStrategy`, alongside the explicit `sendThrough` source address. This avoids the deprecated `outbound.targetStrategy` and `freedom.domainStrategy` compatibility migrations.
-- CI pins Xray Core `v26.11.9` and verifies the published release asset SHA-256 before testing.
+- The installer pins official Xray Core `v26.11.9`; AMD64 and ARM64 release archive SHA-256 digests are embedded and verified before extraction. CI independently pins the AMD64 digest for real-core tests.
 - CI starts a real VMess server and client, then requests a target bound only to IPv6. This proves VMess can carry traffic through the IPv4 listener to an IPv6-only destination in the isolated runner.
 - Xray Core 26.11.9 itself emits a deprecation warning for VMess. The protocol remains supported for compatibility in this script, but operators should consider VLESS with encryption for new deployments.
 
