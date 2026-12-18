@@ -2,7 +2,7 @@
 # XrayH: public IPv4 inbound, direct IPv6 egress. Independent of legacy scripts.
 # Version: 1.4.0
 set -Eeuo pipefail
-SCRIPT_VERSION="1.4.0"
+SCRIPT_VERSION="1.4.1"
 CONFIG_DIR="/etc/xrayH-ipv6"
 CONFIG_FILE="$CONFIG_DIR/config.json"
 SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
@@ -168,6 +168,10 @@ xray_release_asset() {
    *) die "暂不支持自动安装 Xray 的 CPU 架构：$(uname -m)"; return 1 ;;
  esac
 }
+verify_xray_archive_checksum() {
+ local archive_path="$1"
+ printf '%s  %s\n' "$XRAY_RELEASE_SHA256" "$archive_path" | sha256sum --check --status
+}
 install_xray_core() {
  local work_dir staged archive_url version_output
  [[ "$(id -u)" -eq 0 ]] || { die "自动安装 Xray Core 需要 root 权限"; return 1; }
@@ -185,7 +189,7 @@ install_xray_core() {
    die "下载 Xray Core ${XRAY_CORE_VERSION} 失败"
    return 1
  fi
- if ! printf '%s  %s\\n' "$XRAY_RELEASE_SHA256" "$work_dir/xray.zip" | sha256sum --check --status; then
+ if ! verify_xray_archive_checksum "$work_dir/xray.zip"; then
    rm -rf "$work_dir"
    die "Xray Core 压缩包 SHA256 校验失败，拒绝安装"
    return 1
