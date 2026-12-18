@@ -38,7 +38,9 @@ fi
 
 echo "PASS: XrayH batch recovery and IPv6 normalization prerequisites"
 
-[[ "$(bash "$script" --version)" == "1.4.4" ]]
+[[ "$(bash "$script" --version)" == "1.4.5" ]]
+grep -Fq '# Version: 1.4.5' "$script"
 
-# Extensionless staged config names must be validated as JSON explicitly.
+# Staged configs must carry a JSON suffix and use explicit JSON validation.
+grep -Fq 'tmp_config="$(mktemp --suffix=.json "$CONFIG_DIR/.batch-$((i+1)).XXXXXX")"' "$script"
 grep -Fq 'run -test -format json -config "$tmp_config"' "$script"
