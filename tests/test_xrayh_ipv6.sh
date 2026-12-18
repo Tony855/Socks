@@ -8,7 +8,10 @@ command -v jq >/dev/null
 source "$script"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 if [[ -n "$xray_bin_override" ]]; then XRAY_BIN="$xray_bin_override"; fi
-[[ "$(bash "$script" --version)" == "1.4.4" ]] || fail 'XrayH version mismatch'
+[[ "$(bash "$script" --version)" == "1.4.5" ]] || fail 'XrayH version mismatch'
+grep -Fq '# Version: 1.4.5' "$script" || fail 'XrayH version comment mismatch'
+grep -Fq 'tmp_config="$(mktemp --suffix=.json "$CONFIG_DIR/.batch-$((i+1)).XXXXXX")"' "$script" || fail 'staged Xray config must have a .json extension'
+grep -Fq '"$XRAY_BIN" run -test -format json -config "$tmp_config"' "$script" || fail 'staged Xray config must be explicitly validated as JSON'
 pass=0
 # Exercise the real listener probe against a temporary loopback TCP server.
 grep -Fq 'check_xray_listener() {' "$script" || fail 'listener health-check function missing'
