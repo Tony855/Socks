@@ -2,7 +2,7 @@
 # XrayH: public IPv4 inbound, direct IPv6 egress. Independent of legacy scripts.
 # Version: 1.4.0
 set -Eeuo pipefail
-SCRIPT_VERSION="1.4.0"
+SCRIPT_VERSION="1.4.1"
 CONFIG_DIR="/etc/xrayH-ipv6"
 CONFIG_FILE="$CONFIG_DIR/config.json"
 SYSTEMD_UNIT_DIR="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
