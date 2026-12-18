@@ -474,6 +474,20 @@ rollback_batch_deployment() {
   return "$failed"
 }
 
+
+# Activate batches in a deterministic order. Stop at the first failed enable,
+# restart, or active-state check so the caller can run transactional rollback.
+start_batch_services() {
+  local batches="$1" index unit_name
+  for ((index=1; index<=batches; index++)); do
+    unit_name="${SERVICE_PREFIX}${index}.service"
+    log "启动批次 ${index}/${batches}：${unit_name}"
+    systemctl enable "$unit_name" || { die "启用服务失败：$unit_name"; return 1; }
+    systemctl restart "$unit_name" || { die "启动服务失败：$unit_name"; return 1; }
+    systemctl is-active --quiet "$unit_name" || { die "服务未进入 active：$unit_name"; return 1; }
+  done
+}
+
 write_config_and_restart() {
  [[ "$EUID" -eq 0 ]] || { die "请使用 root 运行"; return 1; }
  [[ "${INBOUND_SECURITY_ACK:-0}" == 1 ]] || { die "公网入站未启用 TLS；请确认防火墙来源白名单并设置 INBOUND_SECURITY_ACK=1"; return 1; }
@@ -590,12 +604,7 @@ UNIT
  if systemctl is-active --quiet xrayH-ipv6.service; then
    systemctl disable --now xrayH-ipv6.service || { abort_batch_deployment "无法停止旧版单实例服务，避免端口冲突"; return 1; }
  fi
- for ((i=0; i<batches; i++)); do
-   unit_name="${SERVICE_PREFIX}$((i+1)).service"
-   systemctl enable "$unit_name" || { abort_batch_deployment "启用服务失败：$unit_name"; return 1; }
-   systemctl restart "$unit_name" || { abort_batch_deployment "启动服务失败：$unit_name"; return 1; }
-   systemctl is-active --quiet "$unit_name" || { abort_batch_deployment "服务未进入 active：$unit_name"; return 1; }
- done
+ start_batch_services "$batches" || { abort_batch_deployment "批次服务按顺序启动失败"; return 1; }
  if !  python3 - "$INBOUND_LISTEN_IPV4" "$INBOUND_PORT" "$total" <<\PY
 import socket,sys
 host,base,total=sys.argv[1],int(sys.argv[2]),int(sys.argv[3])
