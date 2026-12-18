@@ -142,7 +142,7 @@ PY
 }
 preflight_dependencies() {
  local dependency
- for dependency in ip python3 systemctl id install mktemp cp mv chown chmod touch date awk cut grep cat rm curl sha256sum uname ln; do
+ for dependency in ip python3 systemctl id install mktemp cp mv chown chmod touch date awk cut grep cat rm; do
    command -v "$dependency" >/dev/null 2>&1 || { die "缺少必要依赖：$dependency"; return 1; }
  done
  if [[ "${INBOUND_PROTOCOL:-socks}" != vmess ]]; then
@@ -171,6 +171,10 @@ xray_release_asset() {
 install_xray_core() {
  local work_dir staged archive_url version_output
  [[ "$(id -u)" -eq 0 ]] || { die "自动安装 Xray Core 需要 root 权限"; return 1; }
+ local dependency
+ for dependency in curl sha256sum uname ln install python3 mktemp; do
+   command -v "$dependency" >/dev/null 2>&1 || { die "自动安装 Xray Core 缺少必要依赖：$dependency"; return 1; }
+ done
  xray_release_asset || return 1
  install -d -m 0755 "$(dirname "$XRAY_INSTALL_PATH")" || { die "无法创建 Xray 安装目录"; return 1; }
  work_dir="$(mktemp -d "$(dirname "$XRAY_INSTALL_PATH")/.xrayh-core.XXXXXX")" || { die "无法创建 Xray 安装临时目录"; return 1; }
